@@ -1828,3 +1828,72 @@ fn delete_line_missing_page_returns_409_in_both_zh_and_en() {
         });
     }
 }
+
+#[test]
+fn l0_first_line_reads_back_in_either_language() {
+    let dir = tempfile::tempdir().unwrap();
+    for lang in crate::rules::language::ALL {
+        let l0 = l0::generate_in(lang, dir.path());
+        let first = l0.lines().next().unwrap();
+        let root = l0::root_display(dir.path());
+        assert_eq!(l0::parse_root_header(first), Some((lang, root.as_str())));
+    }
+    assert_eq!(l0::parse_root_header("- [stated] 记忆根：/x"), None);
+}
+
+/// The full text is in the rules language whatever the interface is in, and the user's own words
+/// are the same in both.
+#[test]
+fn l0_follows_the_rules_language_and_never_translates_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mem = dir.path();
+    write_file(&mem.join("preferences.md"), "- [stated] 用户原话 kept\n");
+    write_file(
+        &mem.join("reading.md"),
+        "---\ndescription: 读书笔记\n---\n- x\n",
+    );
+    for interface in ["zh", "en"] {
+        crate::preferences::general::with_test_language(interface, || {
+            let (zh, en) = (l0::generate_in("zh", mem), l0::generate_in("en", mem));
+            assert!(zh.starts_with("记忆根：") && zh.contains("## 目录"));
+            assert!(en.starts_with("Memory root: ") && en.contains("## Index"));
+            for text in [&zh, &en] {
+                assert!(text.contains("- [stated] 用户原话 kept"), "{text}");
+                assert!(text.contains("读书笔记"), "{text}");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_new_memory_root_starts_in_the_rules_language_and_is_never_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let mem = home.join(".agentnave-memory");
+    crate::preferences::general::with_test_language("zh", || seed_pages("en", &mem, &home, false));
+    let pages = || {
+        let mut pages: Vec<(String, String)> = fs::read_dir(&mem)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| {
+                (
+                    path.display().to_string(),
+                    fs::read_to_string(&path).unwrap(),
+                )
+            })
+            .collect();
+        pages.sort();
+        pages
+    };
+    let seeded = pages();
+    assert!(!seeded.is_empty());
+    for (path, text) in &seeded {
+        assert!(
+            !text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "{path}: {text}"
+        );
+    }
+    seed_pages("zh", &mem, &home, false);
+    assert_eq!(pages(), seeded);
+}

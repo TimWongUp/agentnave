@@ -10,6 +10,7 @@ mod idle_cpu;
 mod meeting_skill;
 mod memory_permissions;
 mod reload_guidance;
+mod rules_language;
 mod score_skill;
 mod seats;
 mod t3_antigravity;

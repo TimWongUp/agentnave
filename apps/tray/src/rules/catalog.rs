@@ -1,17 +1,53 @@
 //! Preset rule sections, switches, templates and assembly order loaded from the shared
 //! `src/agentnave/orchestration_rules.json` packaged with the Python service.
+use super::language;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-static CATALOG: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
+struct Catalogs {
+    zh: Value,
+    en: Value,
+}
+
+/// The file's own texts are Chinese, which the service package and `agn-setup` read by the same
+/// keys; its `en` block holds the English text of each of those keys and is laid over them.
+static CATALOGS: LazyLock<Catalogs> = LazyLock::new(|| {
+    let mut zh: Value = serde_json::from_str(include_str!(
         "../../../../src/agentnave/orchestration_rules.json"
     ))
-    .expect("valid bundled orchestration rules")
+    .expect("valid bundled orchestration rules");
+    let english = zh
+        .as_object_mut()
+        .and_then(|fields| fields.remove("en"))
+        .expect("en block in orchestration_rules.json");
+    let mut en = zh.clone();
+    overlay(&mut en, english);
+    Catalogs { zh, en }
 });
 
+/// Objects are merged key by key; anything else is replaced.
+fn overlay(base: &mut Value, over: Value) {
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                overlay(base.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (base, over) => *base = over,
+    }
+}
+
+/// The Chinese catalog, whose sentences the legacy migrations in `roles` rewrite to.
 pub(super) fn catalog() -> &'static Value {
-    &CATALOG
+    &CATALOGS.zh
+}
+
+pub(super) fn catalog_in(lang: &str) -> &'static Value {
+    if lang == "en" {
+        &CATALOGS.en
+    } else {
+        &CATALOGS.zh
+    }
 }
 
 fn str_at(node: &'static Value, key: &str) -> &'static str {
@@ -28,8 +64,13 @@ pub(super) fn has_image(document: &Value) -> bool {
         .is_some_and(|seats| !seats.is_empty())
 }
 
+/// A section of the Chinese catalog.
 pub(super) fn section(name: &str) -> &'static str {
-    str_at(&catalog()["sections"], name)
+    section_in("zh", name)
+}
+
+pub(super) fn section_in(lang: &str, name: &str) -> &'static str {
+    str_at(&catalog_in(lang)["sections"], name)
 }
 
 /// Whether `line` is one whole line of the catalog's texts, a meeting count filled in.
@@ -60,7 +101,8 @@ fn flag(document: &Value, path: &str, default: bool) -> bool {
 }
 
 fn switched_section(document: &Value, switch_name: &str) -> &'static str {
-    let switch = &catalog()["switches"][switch_name];
+    let lang = language::of(document);
+    let switch = &catalog_in(lang)["switches"][switch_name];
     let default = switch["default"]
         .as_bool()
         .expect("switch default in orchestration_rules.json");
@@ -69,7 +111,7 @@ fn switched_section(document: &Value, switch_name: &str) -> &'static str {
     } else {
         "when_false"
     };
-    section(str_at(switch, branch))
+    section_in(lang, str_at(switch, branch))
 }
 
 fn choice_known(choice: &Value, md: &'static Value) -> bool {
@@ -92,7 +134,7 @@ fn seat_configured(seat: &Value, md: &'static Value) -> bool {
 }
 
 pub(super) fn meeting_line(document: &Value) -> Option<String> {
-    let md = &catalog()["meeting_defaults"];
+    let md = &catalog_in(language::of(document))["meeting_defaults"];
     let meeting = document.get("meeting")?.as_object()?;
     let count = meeting.get("count")?.as_u64()?;
     let configured = meeting
@@ -132,9 +174,11 @@ fn assemble_steps(
     apply_line_switches: bool,
     with_t3_sections: bool,
 ) -> String {
+    let lang = language::of(document);
+    let rules = catalog_in(lang);
     let line_switches: Vec<&'static Value> = LINE_SWITCHES
         .iter()
-        .map(|name| &catalog()["switches"][*name])
+        .map(|name| &rules["switches"][*name])
         .filter(|switch| {
             let default = switch["default"]
                 .as_bool()
@@ -157,20 +201,20 @@ fn assemble_steps(
             "enabled_roles" => out.push_str(&super::roles::enabled_lines(document)),
             "image_generation" => {
                 if has_image(document) {
-                    out.push_str(section("image_generation"));
+                    out.push_str(section_in(lang, "image_generation"));
                 }
             }
             "dispatch_split" | "dispatch_decision" => {
                 if with_t3_sections {
-                    out.push_str(section("t3_non_t3_heading"));
+                    out.push_str(section_in(lang, "t3_non_t3_heading"));
                 }
-                out.push_str(section(name));
+                out.push_str(section_in(lang, name));
             }
-            name if catalog()["switches"].get(name).is_some() => {
+            name if rules["switches"].get(name).is_some() => {
                 out.push_str(switched_section(document, name));
             }
             _ => {
-                let mut text = section(name).to_owned();
+                let mut text = section_in(lang, name).to_owned();
                 for switch in line_switches
                     .iter()
                     .filter(|switch| replaces_in(switch, name))
@@ -236,14 +280,14 @@ pub(super) fn preset_text_for_t3(document: &Value, mode: &str, suffix: &str) -> 
 /// T3 mode or a file no selected CLI reads.
 pub(super) fn t3_additions(document: &Value, mode: &str, selected_reader: bool) -> Option<String> {
     selected_reader
-        .then(|| t3_suffix(t3_key(document, mode)?))
+        .then(|| t3_suffix_in(language::of(document), t3_key(document, mode)?))
         .flatten()
 }
 
 /// The sentence a custom text gets for whoever picks the seats: our generated dispatch and T3
 /// sentences of the other picker are swapped for this one's; anything else stays as written.
-fn first_line(name: &str) -> &'static str {
-    section(name)
+fn first_line(lang: &str, name: &str) -> &'static str {
+    section_in(lang, name)
         .trim_start_matches('\n')
         .lines()
         .next()
@@ -252,30 +296,34 @@ fn first_line(name: &str) -> &'static str {
 
 /// The sentences that differ by picker, boss's and the decision model's in pairs: the dispatch
 /// sentence, then the T3 one.
-fn picker_pairs() -> [(&'static str, &'static str); 2] {
+fn picker_pairs(lang: &str) -> [(&'static str, &'static str); 2] {
     [
         (
-            first_line("dispatch_split"),
-            first_line("dispatch_decision"),
-        ),
-        (first_line("t3_pick_boss"), first_line("t3_pick_decision")),
-    ]
-}
-
-fn named_picker_pairs() -> [(&'static str, &'static str); 2] {
-    [
-        (
-            section("dispatch_split_named"),
-            section("dispatch_decision_named"),
+            first_line(lang, "dispatch_split"),
+            first_line(lang, "dispatch_decision"),
         ),
         (
-            section("t3_pick_boss_named"),
-            section("t3_pick_decision_named"),
+            first_line(lang, "t3_pick_boss"),
+            first_line(lang, "t3_pick_decision"),
         ),
     ]
 }
 
-/// Only replace generated lines, including ones copied into custom rules.
+fn named_picker_pairs(lang: &str) -> [(&'static str, &'static str); 2] {
+    [
+        (
+            section_in(lang, "dispatch_split_named"),
+            section_in(lang, "dispatch_decision_named"),
+        ),
+        (
+            section_in(lang, "t3_pick_boss_named"),
+            section_in(lang, "t3_pick_decision_named"),
+        ),
+    ]
+}
+
+/// Only replace generated lines, including ones copied into custom rules; those are kept in the
+/// language they were copied in, whatever the rules language is now.
 pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
     let extension = flag(document, "extensions.specialists", true);
     let enabled = extension
@@ -283,17 +331,19 @@ pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
         && document["has_configured_bots"] != false;
     text = restore_specialists(&text);
     let decision = picker(document) == "decision";
-    for (active, named) in picker_pairs().into_iter().zip(named_picker_pairs()) {
-        let (boss, model) = if enabled { active } else { named };
-        let replacement = if decision { model } else { boss };
-        for line in [active.0, active.1, named.0, named.1] {
-            if line != replacement {
-                text = text.replace(line, replacement);
+    for lang in language::ALL {
+        for (active, named) in picker_pairs(lang).into_iter().zip(named_picker_pairs(lang)) {
+            let (boss, model) = if enabled { active } else { named };
+            let replacement = if decision { model } else { boss };
+            for line in [active.0, active.1, named.0, named.1] {
+                if line != replacement {
+                    text = text.replace(line, replacement);
+                }
             }
         }
     }
     if !extension {
-        for (on, off) in specialist_clauses() {
+        for (on, off) in all_specialist_clauses() {
             text = text.replace(on, off);
         }
     }
@@ -302,17 +352,21 @@ pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
 
 /// What the rules say of specialists beyond the picker lines, and the same without them, which is
 /// written while the extension is off (ADR-0181). The picker lines are the `_named` ones then.
-fn specialist_clauses() -> impl Iterator<Item = (&'static str, &'static str)> {
-    catalog()["specialists_off"]
+fn specialist_clauses(lang: &str) -> impl Iterator<Item = (&'static str, &'static str)> + use<> {
+    catalog_in(lang)["specialists_off"]
         .as_array()
         .expect("specialists_off in orchestration_rules.json")
         .iter()
         .map(|clause| (str_at(clause, "on"), str_at(clause, "off")))
 }
 
+fn all_specialist_clauses() -> impl Iterator<Item = (&'static str, &'static str)> {
+    language::ALL.into_iter().flat_map(specialist_clauses)
+}
+
 /// Custom rules copied while the extension was off, back in the wording everything here knows.
 pub(super) fn restore_specialists(text: &str) -> String {
-    specialist_clauses().fold(text.to_owned(), |text, (on, off)| text.replace(off, on))
+    all_specialist_clauses().fold(text.to_owned(), |text, (on, off)| text.replace(off, on))
 }
 
 /// The same pairs for the page, which swaps them in the custom text as it is typed.
@@ -322,7 +376,12 @@ fn picker_lines(pairs: [(&str, &str); 2]) -> Value {
 
 pub(super) fn swap_picker(text: &str, picker: &str) -> String {
     let mut text = text.to_owned();
-    for (boss, decision) in picker_pairs().into_iter().chain(named_picker_pairs()) {
+    let pairs = language::ALL.into_iter().flat_map(|lang| {
+        picker_pairs(lang)
+            .into_iter()
+            .chain(named_picker_pairs(lang))
+    });
+    for (boss, decision) in pairs {
         let (old, new) = if picker == "decision" {
             (boss, decision)
         } else {
@@ -336,12 +395,19 @@ pub(super) fn swap_picker(text: &str, picker: &str) -> String {
 /// Active and named-specialist variants of the T3 suffix for a preset mode, so copied custom
 /// rules do not get a second T3 section appended when auto-specialists is off or no bots exist.
 pub(super) fn t3_suffix_variants(mode: &str) -> Vec<String> {
-    let Some(active) = t3_suffix(mode) else {
+    language::ALL
+        .into_iter()
+        .flat_map(|lang| t3_suffix_variants_in(lang, mode))
+        .collect()
+}
+
+fn t3_suffix_variants_in(lang: &str, mode: &str) -> Vec<String> {
+    let Some(active) = t3_suffix_in(lang, mode) else {
         return Vec::new();
     };
     let mut variants = vec![active.clone()];
     let mut named = active;
-    for (act, nam) in picker_pairs().into_iter().zip(named_picker_pairs()) {
+    for (act, nam) in picker_pairs(lang).into_iter().zip(named_picker_pairs(lang)) {
         named = named.replace(act.0, nam.0).replace(act.1, nam.1);
     }
     if named != variants[0] {
@@ -351,8 +417,8 @@ pub(super) fn t3_suffix_variants(mode: &str) -> Vec<String> {
 }
 
 /// The provider names of the CLIs T3 orchestration is on for, in `T3_BOSSES` order.
-fn t3_reader_names(readers: &[&str]) -> String {
-    let md = &catalog()["meeting_defaults"];
+fn t3_reader_names(lang: &str, readers: &[&str]) -> String {
+    let md = &catalog_in(lang)["meeting_defaults"];
     let names: Vec<&str> = super::T3_BOSSES
         .iter()
         .filter(|id| readers.contains(id))
@@ -369,7 +435,8 @@ pub(super) fn t3_only_text(document: &Value, readers: &[&str]) -> String {
     } else {
         "dispatch"
     };
-    let only = &catalog()["t3_only"];
+    let lang = language::of(document);
+    let only = &catalog_in(lang)["t3_only"];
     let steps_of = |key: &str| -> Vec<Value> {
         only[key]
             .as_array()
@@ -383,24 +450,32 @@ pub(super) fn t3_only_text(document: &Value, readers: &[&str]) -> String {
     let mut text = assemble_steps(document, &base, true, false);
     for step in scope {
         text.push_str(
-            &section(step.as_str().expect("t3_only step string"))
-                .replace("{names}", &t3_reader_names(readers)),
+            &section_in(lang, step.as_str().expect("t3_only step string"))
+                .replace("{names}", &t3_reader_names(lang, readers)),
         );
     }
     for step in steps_of(dispatch) {
-        text.push_str(section(step.as_str().expect("t3_only step string")));
+        text.push_str(section_in(
+            lang,
+            step.as_str().expect("t3_only step string"),
+        ));
     }
     text
 }
 
+#[cfg(test)]
 pub(super) fn t3_suffix(mode: &str) -> Option<String> {
-    let steps = catalog()["t3_order"].get(mode)?.as_array()?;
+    t3_suffix_in("zh", mode)
+}
+
+pub(super) fn t3_suffix_in(lang: &str, mode: &str) -> Option<String> {
+    let steps = catalog_in(lang)["t3_order"].get(mode)?.as_array()?;
     let mut out = String::new();
     for step in steps {
         let name = step
             .as_str()
             .expect("t3_order step string in orchestration_rules.json");
-        out.push_str(section(name));
+        out.push_str(section_in(lang, name));
     }
     (!out.is_empty()).then_some(out)
 }
@@ -417,17 +492,36 @@ fn split_role_base(document: &Value) -> String {
 }
 
 pub(super) fn score_clause(document: &Value, text: &str) -> String {
-    let switch = &catalog()["switches"]["score"];
-    let off = str_at(switch, "when_false");
-    let on = str_at(switch, "when_true");
-    if flag(document, str_at(switch, "field"), false) {
-        text.replace(off, on)
-    } else {
-        text.replace(on, off)
-    }
+    language::ALL
+        .into_iter()
+        .fold(text.to_owned(), |text, lang| {
+            let switch = &catalog_in(lang)["switches"]["score"];
+            let off = str_at(switch, "when_false");
+            let on = str_at(switch, "when_true");
+            if flag(document, str_at(switch, "field"), false) {
+                text.replace(off, on)
+            } else {
+                text.replace(on, off)
+            }
+        })
+}
+
+/// What the page needs of the language the rules are not in: custom text copied before a switch
+/// keeps its generated lines, which still follow the seats and the picker.
+fn other_language(lang: &str) -> Value {
+    let other = if lang == "en" { "zh" } else { "en" };
+    json!({
+        "picker_lines": picker_lines(picker_pairs(other)),
+        "named_picker_lines": picker_lines(named_picker_pairs(other)),
+        "specialists_off": catalog_in(other)["specialists_off"],
+        "image_generation": section_in(other, "image_generation"),
+        "role_sections": super::roles::sections_in(other, false),
+        "role_sections_medium": super::roles::sections_in(other, true),
+    })
 }
 
 fn dispatch_parts(document: &Value, tail: &str) -> Value {
+    let section = |name: &str| section_in(language::of(document), name);
     json!({
         "base": score_clause(document, section("shared")),
         "parallel_writes_asked": section("parallel_writes_when_asked"),
@@ -440,7 +534,9 @@ fn dispatch_parts(document: &Value, tail: &str) -> Value {
 }
 
 pub(super) fn presets_payload(document: &Value) -> Value {
-    let rules = catalog();
+    let lang = language::of(document);
+    let section = |name: &str| section_in(lang, name);
+    let rules = catalog_in(lang);
     let md = &rules["meeting_defaults"];
     let lead = &rules["switches"]["lead_only"];
     let core = &rules["switches"]["boss_core"];
@@ -451,13 +547,15 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         .as_object()
         .expect("t3_order object in orchestration_rules.json")
         .keys()
-        .filter_map(|mode| Some((mode.clone(), json!(t3_suffix(mode)?))))
+        .filter_map(|mode| Some((mode.clone(), json!(t3_suffix_in(lang, mode)?))))
         .collect();
     json!({"meetings": super::text_of(document, "meetings"),
         "split": super::text_of(document, "split").map(|text| apply_specialists(document, text)),
         "picker": picker(document),
-        "picker_lines": picker_lines(picker_pairs()),
-        "named_picker_lines": picker_lines(named_picker_pairs()),
+        "language": lang,
+        "other_language": other_language(lang),
+        "picker_lines": picker_lines(picker_pairs(lang)),
+        "named_picker_lines": picker_lines(named_picker_pairs(lang)),
         "has_configured_bots": document["has_configured_bots"],
         "specialists": flag(document, "extensions.specialists", true),
         "specialists_off": rules["specialists_off"],
@@ -466,8 +564,8 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),
             "all": str_at(md, "all_named"), "some": str_at(md, "some_named"), "none": str_at(md, "none_named")},
         "image_generation": section("image_generation"),
-        "role_sections": super::roles::sections(false),
-        "role_sections_medium": super::roles::sections(true),
+        "role_sections": super::roles::sections_in(lang, false),
+        "role_sections_medium": super::roles::sections_in(lang, true),
         "role_base": {"split": split_role_base(document)},
         "decision_parts": dispatch_parts(document, "dispatch_decision"),
         "split_parts": dispatch_parts(document, "dispatch_split"),

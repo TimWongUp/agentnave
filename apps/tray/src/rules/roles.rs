@@ -171,8 +171,10 @@ fn small_tasks() -> String {
 }
 
 /// A group's directory line; with its optional medium seat bound, the line names that seat too.
+/// An English line comes from the English template and the role's own English fields.
 fn format_role_line(template: &str, role: &Value) -> String {
     let access_map = &super::catalog::catalog()["enabled_roles"]["access_zh"];
+    let english = |field: &str| role[field].as_str().unwrap_or_default();
     let prefix = role["seat_prefix"].as_str().expect("seat prefix");
     let name = role["name_zh"].as_str().expect("role name");
     let scope = role["scope_zh"].as_str().expect("role scope");
@@ -184,11 +186,18 @@ fn format_role_line(template: &str, role: &Value) -> String {
         .replace("{name_zh}", name)
         .replace("{access_zh}", access)
         .replace("{scope_zh}", scope)
+        .replace("{name_en}", english("name_en"))
+        .replace("{access_en}", english("access_en"))
+        .replace("{scope_en}", english("scope_en"))
         .replace("{seat_prefix}", prefix)
 }
 
 fn directory_line(role: &Value, medium: bool) -> String {
-    let template = &super::catalog::catalog()["enabled_roles"];
+    directory_line_in("zh", role, medium)
+}
+
+fn directory_line_in(lang: &str, role: &Value, medium: bool) -> String {
+    let template = &super::catalog::catalog_in(lang)["enabled_roles"];
     let key = if medium { "line_medium" } else { "line" };
     let pattern = template[key]
         .as_str()
@@ -196,13 +205,18 @@ fn directory_line(role: &Value, medium: bool) -> String {
     format_role_line(pattern, role)
 }
 
-/// Each group's line, without or with its medium seat.
+#[cfg(test)]
 pub(super) fn sections(medium: bool) -> Value {
+    sections_in("zh", medium)
+}
+
+/// Each group's line, without or with its medium seat.
+pub(super) fn sections_in(lang: &str, medium: bool) -> Value {
     let mut sections = serde_json::Map::new();
     if let Some(catalog) = crate::orchestration_roles::catalog().as_array() {
         for role in catalog {
             let group = role["group"].as_str().expect("role group");
-            sections.insert(group.into(), json!(directory_line(role, medium)));
+            sections.insert(group.into(), json!(directory_line_in(lang, role, medium)));
         }
     }
     Value::Object(sections)
@@ -211,12 +225,14 @@ pub(super) fn sections(medium: bool) -> Value {
 pub(super) fn enabled_lines(document: &Value) -> String {
     // Use catalogue order rather than JSON map sorting for a stable, readable directory.
     let enabled = crate::orchestration_roles::enabled_groups(document).unwrap_or_default();
+    let lang = super::language::of(document);
     let mut out = String::new();
     if let Some(catalog) = crate::orchestration_roles::catalog().as_array() {
         for role in catalog {
             let group = role["group"].as_str().expect("role group");
             if enabled.contains(&group) {
-                out.push_str(&directory_line(role, document[group]["medium"].is_object()));
+                let medium = document[group]["medium"].is_object();
+                out.push_str(&directory_line_in(lang, role, medium));
             }
         }
     }
@@ -578,7 +594,11 @@ pub(super) fn migrate_legacy(text: &str) -> String {
 
 pub(super) fn apply(document: &Value, text: String) -> String {
     let mut text = migrate_legacy(&text);
-    let generated: Vec<String> = [sections(false), sections(true)]
+    // Lines copied before the rules language changed go too, so no seat is listed twice.
+    let generated: Vec<String> = super::language::ALL
+        .into_iter()
+        .flat_map(|lang| [sections_in(lang, false), sections_in(lang, true)])
+        .collect::<Vec<_>>()
         .iter()
         .filter_map(Value::as_object)
         .flat_map(|sections| sections.values())

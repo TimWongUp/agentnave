@@ -207,5 +207,99 @@
       "on": "远端不带本机专业员工与记忆。",
       "off": "远端不带本机记忆。"
     }
-  ]
+  ],
+  "en": {
+    "sections": {
+      "meetings_only_head": "## AgentNave orchestration preferences\n\n- For supervisors only (conversations the user opened; across machines, the supervisor on the target machine). Workers, specialists and meeting seats do only their own task and never dispatch or hold meetings. If rules conflict, the other rules in this file win.\n- This mode uses only AgentNave meeting rooms; do not dispatch work through private AgentNave chats. If the user wants another CLI to do work, ask them to switch modes in the AgentNave app. These preferences grant no new authority to push, merge PRs, publish or send, and add no permission parameters. Load `agn-meeting` before a meeting (if it is missing, load `agn-manager` and use only its meeting part).",
+      "meetings_only_tail": "\n- Collect every result as the receipt's `next` and `follow_up` direct.",
+      "shared": "## AgentNave orchestration preferences\n\n- Before dispatching, always pick a seat by the current host's rules. If the entry point is still unavailable, report it. Load `agn-manager` as needed for complex orchestration; use `agn-handoff` for handoffs.\n- For supervisors only (conversations the user opened; across machines, the supervisor on the target machine). Workers, specialists and meeting seats do only their own task and never dispatch or hold meetings. Only an explicitly authorized team lead may dispatch direct workers, read-only reviewers or specialists. If rules conflict, the other rules in this file win.\n- The user has authorized proactive dispatch within confirmed tasks, implementation included. This grants no new authority to push, merge PRs, publish or send, and adds no permission parameters.\n- Who does it: decide by who holds the context (prefer dispatching work that is independent and does not block the next step, or that produces a lot of output; do it yourself when you already hold the context, or one or two files explain it, and it blocks the next step; details in `agn-manager`). For concurrent writes, follow \"Parallel writes\".\n- The supervisor only orchestrates: when the user says so for a task, read just enough to write the brief and dispatch everything else.\n- Make briefs self-contained with clear boundaries, and leave out secrets and sensitive information (see `agn-manager` for writing, splitting and collecting).",
+      "codex_entry_insert": " Codex: look up the dispatch entry by its exact tool name; do not list the whole group.",
+      "shared_checks": "\n- When the user or the rules require it, run an independent review with `agn-review`, never by the implementer. If an independent review cannot be completed, say so; never approve it yourself.\n- The supervisor checks each subtask's conclusions and artifacts, then accepts the work as a whole. For high-risk changes, add checks aimed at the specific ways they could fail.",
+      "parallel_writes_when_asked": "\n- Parallel writes: running two or more write tasks at once (the supervisor's own edits included) requires the user personally to say so for the current task (agreeing to a suggestion counts). The tasks must be independent, each in its own isolated directory; otherwise run them one at a time. Read-only tasks may run in parallel freely.",
+      "parallel_writes_by_boss": "\n- Parallel writes: running two or more write tasks at once (the supervisor's own edits included) is the supervisor's decision once the plan is confirmed. The tasks must be independent, each in its own isolated directory; otherwise run them one at a time. Read-only tasks may run in parallel freely.",
+      "meetings_when_asked": "\n- Meetings: hold one only when the user asks.",
+      "meetings_on_tradeoffs": "\n- Meetings: for a real trade-off or disagreement, the supervisor may open an AgentNave meeting room to reach a decision. No code changes during meetings.",
+      "image_generation": "\n- Image seats: name one by its duties in `list_members`; put the requirements and output path in the prompt.",
+      "dispatch_decision_named": "- The decision model picks seats only; when a single `seat` is `auto`, pass `access`. Specialists run only when the user names them, via `start_bot`; never match them proactively or add permissions. Named choices and stated scope come first. Do not fall back after a failure or block; only on a wrong pick or no match, re-pick, do it yourself or report. Never silently switch models or substitute for an image seat.",
+      "dispatch_split_named": "- Dispatch through AgentNave by direction and difficulty; named choices and stated scope come first. Specialists run only when the user names them, via `start_bot`; never match them proactively, add permissions or fall back when blocked. At the same difficulty, prefer custom seats (list_members), then general ones; with none, do it yourself or report. Never cross difficulty levels or silently switch models.",
+      "t3_pick_decision_named": "- On this machine the decision model picks seats only; pass `bot` only for a specialist the user names, never match one proactively. Do not fall back after a failure or block. Dispatch by seat even for the same CLI; use review slots for reviews.",
+      "t3_pick_boss_named": "- On this machine, get the seats first and fill `seat` by direction and difficulty. Pass `bot` only for a specialist the user names; never match one proactively. Use review slots for reviews; dispatch by seat even for the same CLI.",
+      "dispatch_decision": "\n- The decision model matches seats and specialists in one pass: when a single `seat` is `auto`, pass `access`; a match is dispatched directly. Specialists named by the user go through `start_bot` (no added permissions; report a missing or duplicate name). Named choices and stated scope come first. Do not fall back after a failure or block; only on a wrong pick or no match, re-pick, do it yourself or report. Never silently switch models or substitute for an image seat.\n- Seat models and effort levels saved in the app count as the user's explicit choice (including authorization for same-family aliases in Claude's native subagents), and the host's built-in subagents must follow them too. Substitutes need the user's authorization.",
+      "dispatch_split": "\n- Dispatch through AgentNave by type and difficulty; named choices and stated scope come first. Choose specialists by their descriptions via `start_bot`, with no added permissions and no fallback when blocked. At the same difficulty, prefer custom seats (list_members), then general ones; with none, do it yourself or report. Never cross difficulty levels or silently switch models.\n- Seat models and effort levels saved in the app count as the user's explicit choice (including authorization for same-family aliases in Claude's native subagents), and the host's built-in subagents must follow them too. Substitutes need the user's authorization.",
+      "t3_non_t3_heading": "\n\n### Dispatching outside T3 Code\n",
+      "t3_head": "\n\n### Inside T3 Code: do not use the dispatch steps or seats above\n",
+      "t3_pick_decision": "\n- On this machine the decision model picks the seat (matching general seats and specialists in one pass; pass `bot` for a named specialist; no fallback after a failure or block). Dispatch by that seat even for the same CLI. Use the matching slot for reviews.",
+      "t3_pick_boss": "\n- On this machine, first get the T3 seats and specialist descriptions without a task, then fill `seat` by type and difficulty (pass `bot` for a specialist). Use review slots for reviews; dispatch by seat even for the same CLI.",
+      "t3_tail": "\n- If the seat-picking tool is not listed, load it or wait a moment; do not skip seat picking or do the work yourself instead.\n- When the user names a CLI, T3 account or model, dispatch directly from the T3 list. On this machine, if it hits a usage limit, get a fallback through `recommend_seat`; stop if there is none or substitution is forbidden. If it is unavailable for any other reason, do not switch; add no permissions for a named specialist, and report conflicts (see `agn-manager` for remote dispatch and switching candidates).\n- Meetings still use AgentNave, and so do specialists. Do not call `t3_worktree_handoff` proactively.",
+      "t3_only_scope": "\n- The above applies only to {names} inside T3 Code. Other CLIs that read this, and any CLI outside T3 Code, dispatch only as the user explicitly asks at the time, never proactively through AgentNave.",
+      "t3_only_head": "\n\n### Dispatching inside T3 Code\n",
+      "t3_entry": "\n- On this machine `recommend_seat` only picks and starts nothing. Each item has exactly one outcome: pass `target` to `delegate_task`, call `start_bot` for `start_bot`, and if blocked, stop and report. For named choices and remote dispatch, use the target machine's list; remote tasks carry no local specialists or memory."
+    },
+    "switches": {
+      "score": {
+        "when_false": "use `agn-handoff` for handoffs.",
+        "when_true": "use `agn-handoff` for handoffs and `agn-score` for batch scoring."
+      },
+      "lead_only": {
+        "when_false": "- The supervisor only orchestrates: when the user says so for a task, read just enough to write the brief and dispatch everything else.",
+        "when_true": "- The supervisor only orchestrates (on): the part the supervisor would do under \"Who does it\" is dispatched too; the supervisor only splits work, writes briefs, accepts and merges."
+      },
+      "boss_core": {
+        "when_false": "- Who does it: decide by who holds the context (prefer dispatching work that is independent and does not block the next step, or that produces a lot of output; do it yourself when you already hold the context, or one or two files explain it, and it blocks the next step; details in `agn-manager`). For concurrent writes, follow \"Parallel writes\".",
+        "when_true": "- Who does it (the supervisor writes the core): write the core design and main code yourself; dispatch read-only investigation, independent changes, specialist work and image generation (details in `agn-manager`). For concurrent writes, follow \"Parallel writes\"."
+      }
+    },
+    "meeting_defaults": {
+      "separator": ", ",
+      "all_named": "\n- Meetings default to the {count} seats set up in the app. Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`).",
+      "some_named": "\n- Meetings default to {count} seats (some are set up in the app). Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`).",
+      "none_named": "\n- Meetings default to {count} seats. Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`)."
+    },
+    "enabled_roles": {
+      "line": "\n- {name_en} ({access_en}, `{seat_prefix}-easy/-hard`): {scope_en}",
+      "line_medium": "\n- {name_en} ({access_en}, `{seat_prefix}-easy/-medium/-hard`): {scope_en}"
+    },
+    "specialists_off": [
+      {
+        "on": "- The decision model picks seats only; when a single `seat` is `auto`, pass `access`. Specialists run only when the user names them, via `start_bot`; never match them proactively or add permissions. Named",
+        "off": "- The decision model picks seats only; when a single `seat` is `auto`, pass `access`. Named"
+      },
+      {
+        "on": "named choices and stated scope come first. Specialists run only when the user names them, via `start_bot`; never match them proactively, add permissions or fall back when blocked. At the same",
+        "off": "named choices and stated scope come first. At the same"
+      },
+      {
+        "on": "- On this machine the decision model picks seats only; pass `bot` only for a specialist the user names, never match one proactively.",
+        "off": "- On this machine the decision model picks seats only."
+      },
+      {
+        "on": "fill `seat` by direction and difficulty. Pass `bot` only for a specialist the user names; never match one proactively. Use",
+        "off": "fill `seat` by direction and difficulty. Use"
+      },
+      {
+        "on": "may dispatch direct workers, read-only reviewers or specialists.",
+        "off": "may dispatch direct workers or read-only reviewers."
+      },
+      {
+        "on": "read-only investigation, independent changes, specialist work and image generation",
+        "off": "read-only investigation, independent changes and image generation"
+      },
+      {
+        "on": "for any other reason, do not switch; add no permissions for a named specialist, and report conflicts (",
+        "off": "for any other reason, do not switch ("
+      },
+      {
+        "on": "- Meetings still use AgentNave, and so do specialists.",
+        "off": "- Meetings still use AgentNave."
+      },
+      {
+        "on": "to `delegate_task`, call `start_bot` for `start_bot`, and if blocked",
+        "off": "to `delegate_task`, and if blocked"
+      },
+      {
+        "on": "remote tasks carry no local specialists or memory.",
+        "off": "remote tasks carry no local memory."
+      }
+    ]
+  }
 }

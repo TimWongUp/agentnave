@@ -4,6 +4,7 @@
 
 use super::l0::{self, FIXED_FILES};
 use crate::bots::store::{plain_dir, plain_entry, plain_file};
+use crate::preferences::general;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
@@ -47,17 +48,35 @@ pub(crate) fn create(root: &Path, name: &str, description: &str) -> Result<Strin
     let description = clean_description(description)?;
     ensure_root(root)?;
     let taken = file.to_lowercase();
-    let read_dir = fs::read_dir(root).map_err(|error| format!("无法读取记忆根：{error}"))?;
+    let read_dir = fs::read_dir(root).map_err(|error| {
+        general::text(
+            &format!("无法读取记忆根：{error}"),
+            &format!("Failed to read the memory root: {error}"),
+        )
+        .to_owned()
+    })?;
     if read_dir
         .flatten()
         .any(|item| item.file_name().to_string_lossy().to_lowercase() == taken)
     {
-        return Err(format!("已有同名页面：{file}"));
+        return Err(general::text(
+            &format!("已有同名页面：{file}"),
+            &format!("A page with this name already exists: {file}"),
+        )
+        .to_owned());
     }
     let text = format!("---\n{}\n---\n", description_line(&description));
     write_new_page(&root.join(&file), &text).map_err(|error| match error.kind() {
-        std::io::ErrorKind::AlreadyExists => format!("已有同名页面：{file}"),
-        _ => format!("无法创建 {file}：{error}"),
+        std::io::ErrorKind::AlreadyExists => general::text(
+            &format!("已有同名页面：{file}"),
+            &format!("A page with this name already exists: {file}"),
+        )
+        .to_owned(),
+        _ => general::text(
+            &format!("无法创建 {file}：{error}"),
+            &format!("Failed to create {file}: {error}"),
+        )
+        .to_owned(),
     })?;
     Ok(file)
 }
@@ -95,8 +114,16 @@ fn rewrite(
     change: impl Fn(&str) -> Result<String, String>,
 ) -> Result<(), String> {
     let path = on_demand_page(root, name)?;
-    let text = fs::read_to_string(&path).map_err(|error| format!("无法读取 {name}：{error}"))?;
-    let next = change(&text).map_err(|error| format!("{name}：{error}"))?;
+    let text = fs::read_to_string(&path).map_err(|error| {
+        general::text(
+            &format!("无法读取 {name}：{error}"),
+            &format!("Failed to read {name}: {error}"),
+        )
+        .to_owned()
+    })?;
+    let next = change(&text).map_err(|error| {
+        general::text(&format!("{name}：{error}"), &format!("{name}: {error}")).to_owned()
+    })?;
     if next == text {
         return Ok(());
     }
@@ -106,7 +133,11 @@ fn rewrite(
     // read and the rename can still be lost; the window is only that short.
     let staged = l0::stage_bytes(&path, next.as_bytes())?;
     if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
-        return Err(format!("{name} 刚被修改，请重试"));
+        return Err(general::text(
+            &format!("{name} 刚被修改，请重试"),
+            &format!("{name} was just changed. Try again"),
+        )
+        .to_owned());
     }
     l0::persist_staged(staged, &path)
 }
@@ -128,22 +159,32 @@ pub(crate) fn delete_with(
     // Only a plain folder is moved with its page: a link or junction could point anywhere.
     let had_folder = match fs::symlink_metadata(&folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(format!("无法读取子页目录 {stem}/：{error}，没有删除")),
+        Err(error) => {
+            return Err(general::text(
+                &format!("无法读取子页目录 {stem}/：{error}，没有删除"),
+                &format!("Failed to read the subpage folder {stem}/: {error}. Nothing was deleted"),
+            )
+            .to_owned());
+        }
         Ok(meta) if meta.is_dir() && plain_entry(&meta) => true,
         Ok(_) => {
-            return Err(format!(
-                "{stem}/ 不是普通目录（可能是符号链接或目录联接），没有删除"
-            ));
+            return Err(general::text(&format!("{stem}/ 不是普通目录（可能是符号链接或目录联接），没有删除"), &format!("{stem}/ is not a regular folder (it may be a symlink or junction). Nothing was deleted")).to_owned());
         }
     };
     if had_folder {
-        trash(&folder).map_err(|error| format!("无法把 {name} 的子页目录移到废纸篓：{error}"))?;
+        trash(&folder).map_err(|error| {
+            general::text(
+                &format!("无法把 {name} 的子页目录移到废纸篓：{error}"),
+                &format!("Failed to move the subpage folder of {name} to the trash: {error}"),
+            )
+            .to_owned()
+        })?;
     }
     trash(&path).map_err(|error| {
         if had_folder {
-            format!("{name} 的子页目录已移到废纸篓，但页面本身没能移走：{error}")
+            general::text(&format!("{name} 的子页目录已移到废纸篓，但页面本身没能移走：{error}"), &format!("The subpage folder of {name} is in the trash, but the page itself could not be moved: {error}")).to_owned()
         } else {
-            format!("无法把 {name} 移到废纸篓：{error}")
+            general::text(&format!("无法把 {name} 移到废纸篓：{error}"), &format!("Failed to move {name} to the trash: {error}")).to_owned()
         }
     })
 }
@@ -175,7 +216,11 @@ fn ensure_root(root: &Path) -> Result<(), String> {
     if plain_dir(root) {
         Ok(())
     } else {
-        Err("记忆根不存在或不是普通目录".into())
+        Err(general::text(
+            "记忆根不存在或不是普通目录",
+            "The memory root does not exist or is not a regular folder",
+        )
+        .to_owned())
     }
 }
 
@@ -183,7 +228,11 @@ fn ensure_root(root: &Path) -> Result<(), String> {
 fn on_demand_page(root: &Path, name: &str) -> Result<PathBuf, String> {
     // Case-insensitive file systems resolve `Profile.md` to the resident page.
     if l0::is_fixed_name(name) {
-        return Err("常驻页不能在这里修改或删除".into());
+        return Err(general::text(
+            "常驻页不能在这里修改或删除",
+            "Resident pages cannot be changed or deleted here",
+        )
+        .to_owned());
     }
     // One plain file name: no separator or drive prefix (`C:foo.md`). Naming rules for new pages
     // (length, reserved names) do not apply, so pages made in Obsidian stay editable.
@@ -193,12 +242,16 @@ fn on_demand_page(root: &Path, name: &str) -> Result<PathBuf, String> {
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
     {
-        return Err("页面名不合法".into());
+        return Err(general::text("页面名不合法", "Invalid page name").to_owned());
     }
     ensure_root(root)?;
     let path = root.join(name);
     if !plain_file(&path) {
-        return Err(format!("找不到页面：{name}"));
+        return Err(general::text(
+            &format!("找不到页面：{name}"),
+            &format!("Page not found: {name}"),
+        )
+        .to_owned());
     }
     Ok(path)
 }
@@ -217,10 +270,14 @@ pub(crate) fn new_page_name(raw: &str) -> Result<String, String> {
     .trim()
     .to_ascii_lowercase();
     if stem.is_empty() {
-        return Err("页面名不能为空".into());
+        return Err(general::text("页面名不能为空", "The page name cannot be empty").to_owned());
     }
     if stem.len() > MAX_NAME_CHARS {
-        return Err(format!("页面名最多 {MAX_NAME_CHARS} 个字符"));
+        return Err(general::text(
+            &format!("页面名最多 {MAX_NAME_CHARS} 个字符"),
+            &format!("The page name can have at most {MAX_NAME_CHARS} characters"),
+        )
+        .to_owned());
     }
     // English like the preset pages: lowercase letters, digits and inner hyphens.
     if !stem
@@ -229,16 +286,28 @@ pub(crate) fn new_page_name(raw: &str) -> Result<String, String> {
         || stem.starts_with('-')
         || stem.ends_with('-')
     {
-        return Err("页面名只能用英文字母、数字和连字符，eg：reading".into());
+        return Err(general::text(
+            "页面名只能用英文字母、数字和连字符，eg：reading",
+            "Use only English letters, digits, and hyphens in the page name, for example: reading",
+        )
+        .to_owned());
     }
     if is_windows_device_name(&stem) {
-        return Err("页面名不能用 Windows 保留名（CON、NUL、COM1 等）".into());
+        return Err(general::text(
+            "页面名不能用 Windows 保留名（CON、NUL、COM1 等）",
+            "The page name cannot be a Windows reserved name (such as CON, NUL, or COM1)",
+        )
+        .to_owned());
     }
     if FIXED_FILES
         .iter()
         .any(|fixed| fixed[..fixed.len() - 3] == stem)
     {
-        return Err("profile、preferences 是常驻页，不能再建".into());
+        return Err(general::text(
+            "profile、preferences 是常驻页，不能再建",
+            "profile and preferences are resident pages and cannot be created again",
+        )
+        .to_owned());
     }
     Ok(format!("{stem}.md"))
 }
@@ -262,16 +331,24 @@ fn is_windows_device_name(stem: &str) -> bool {
 pub(crate) fn clean_description(raw: &str) -> Result<String, String> {
     let description = raw.trim();
     if description.is_empty() {
-        return Err("说明不能为空".into());
+        return Err(general::text("说明不能为空", "The description cannot be empty").to_owned());
     }
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(format!("说明最多 {MAX_DESCRIPTION_CHARS} 个字"));
+        return Err(general::text(
+            &format!("说明最多 {MAX_DESCRIPTION_CHARS} 个字"),
+            &format!("The description can have at most {MAX_DESCRIPTION_CHARS} characters"),
+        )
+        .to_owned());
     }
     if description
         .chars()
         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
     {
-        return Err("说明只能是一行，不能含控制字符".into());
+        return Err(general::text(
+            "说明只能是一行，不能含控制字符",
+            "The description must be a single line without control characters",
+        )
+        .to_owned());
     }
     Ok(description.to_owned())
 }
@@ -349,7 +426,7 @@ pub(crate) fn with_disabled(text: &str, disabled: bool) -> Result<String, String
     for &at in &keys {
         let next = lines[at + 1..close].iter().find(|l| !l.trim().is_empty());
         if next.is_some_and(|l| indented(l)) {
-            return Err("frontmatter 里的 disabled 值占了多行，请先在编辑器里改成一行".into());
+            return Err(general::text("frontmatter 里的 disabled 值占了多行，请先在编辑器里改成一行", "The disabled value in the frontmatter spans several lines. Put it on one line in an editor first").to_owned());
         }
     }
     let cr = |l: &str| if l.ends_with('\r') { "\r" } else { "" };
@@ -377,6 +454,21 @@ fn strip_eol(segment: &str) -> &str {
     without_lf.strip_suffix('\r').unwrap_or(without_lf)
 }
 
+/// Whether the page's folders and file are all there as plain entries.
+fn page_exists(root: &Path, parts: &[&str]) -> bool {
+    let Some((file, folders)) = parts.split_last() else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for folder in folders {
+        current.push(folder);
+        if !plain_dir(&current) {
+            return false;
+        }
+    }
+    plain_file(&current.join(file))
+}
+
 /// Delete one exact `- [stated] ` body line from `page` inside `root`, refusing invalid paths,
 /// symlinks/junctions, frontmatter edits, missing or duplicate matches, and concurrent edits.
 /// Preserves the file's original UTF-8 BOM and CRLF/LF line endings.
@@ -388,7 +480,10 @@ pub(crate) fn delete_stated_line(root: &Path, page: &str, line: &str) -> Result<
         || page.chars().any(char::is_control)
         || !page.ends_with(".md")
     {
-        return Err((400, "页面路径不合法".into()));
+        return Err((
+            400,
+            general::text("页面路径不合法", "Invalid page path").to_owned(),
+        ));
     }
     let parts: Vec<&str> = page.split('/').collect();
     if parts.is_empty()
@@ -396,29 +491,73 @@ pub(crate) fn delete_stated_line(root: &Path, page: &str, line: &str) -> Result<
             .iter()
             .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
     {
-        return Err((400, "页面路径不合法".into()));
+        return Err((
+            400,
+            general::text("页面路径不合法", "Invalid page path").to_owned(),
+        ));
     }
     if !super::history::is_stated_line(line) {
-        return Err((400, "只允许删除以 - [stated] 开头的单行原话".into()));
+        return Err((
+            400,
+            general::text(
+                "只允许删除以 - [stated] 开头的单行原话",
+                "Only a single line starting with - [stated] can be deleted",
+            )
+            .to_owned(),
+        ));
     }
     let path = crate::dream::resolve_memory_page(root, page).map_err(|error| {
-        if error.starts_with("未找到记忆页") {
-            (409, error)
-        } else {
-            (400, error)
-        }
+        // A page gone since the list was read is a conflict, judged by the files and not by the
+        // wording of the error; any other refusal is a bad request.
+        let gone = plain_dir(root) && !page_exists(root, &parts);
+        (if gone { 409 } else { 400 }, error)
     })?;
-    let meta =
-        fs::symlink_metadata(&path).map_err(|error| (409, format!("无法读取 {page}：{error}")))?;
+    let meta = fs::symlink_metadata(&path).map_err(|error| {
+        (
+            409,
+            general::text(
+                &format!("无法读取 {page}：{error}"),
+                &format!("Failed to read {page}: {error}"),
+            )
+            .to_owned(),
+        )
+    })?;
     if !plain_entry(&meta) || !meta.is_file() {
-        return Err((400, "目标不是普通文件".into()));
+        return Err((
+            400,
+            general::text("目标不是普通文件", "The target is not a regular file").to_owned(),
+        ));
     }
     if meta.len() > super::history::MAX_TRACKED_BYTES {
-        return Err((409, format!("{page} 文件过大，请手动打开页面删除")));
+        return Err((
+            409,
+            general::text(
+                &format!("{page} 文件过大，请手动打开页面删除"),
+                &format!("{page} is too large. Open the page and delete the line manually"),
+            )
+            .to_owned(),
+        ));
     }
-    let raw_bytes = fs::read(&path).map_err(|error| (500, format!("无法读取 {page}：{error}")))?;
-    let text = String::from_utf8(raw_bytes.clone())
-        .map_err(|_| (400, format!("{page} 不是有效的 UTF-8 文本")))?;
+    let raw_bytes = fs::read(&path).map_err(|error| {
+        (
+            500,
+            general::text(
+                &format!("无法读取 {page}：{error}"),
+                &format!("Failed to read {page}: {error}"),
+            )
+            .to_owned(),
+        )
+    })?;
+    let text = String::from_utf8(raw_bytes.clone()).map_err(|_| {
+        (
+            400,
+            general::text(
+                &format!("{page} 不是有效的 UTF-8 文本"),
+                &format!("{page} is not valid UTF-8 text"),
+            )
+            .to_owned(),
+        )
+    })?;
     let (bom, body) = match text.strip_prefix('\u{feff}') {
         Some(rest) => ("\u{feff}", rest),
         None => ("", text.as_str()),
@@ -429,16 +568,39 @@ pub(crate) fn delete_stated_line(root: &Path, page: &str, line: &str) -> Result<
         .filter(|&idx| strip_eol(segments[idx]) == line)
         .collect();
     match matches.as_slice() {
-        [] => return Err((409, "目标原话行已不存在或已被修改".into())),
+        [] => {
+            return Err((
+                409,
+                general::text(
+                    "目标原话行已不存在或已被修改",
+                    "The line no longer exists or has been changed",
+                )
+                .to_owned(),
+            ));
+        }
         [idx] => {
             segments.remove(*idx);
         }
-        _ => return Err((409, "目标原话行在文件中出现多次，请手动打开页面删除".into())),
+        _ => return Err((
+            409,
+            general::text(
+                "目标原话行在文件中出现多次，请手动打开页面删除",
+                "The line appears more than once in the file. Open the page and delete it manually",
+            )
+            .to_owned(),
+        )),
     }
     let next = format!("{bom}{}", segments.concat());
     let staged = l0::stage_bytes(&path, next.as_bytes()).map_err(|error| (500, error))?;
     if fs::read(&path).ok().as_deref() != Some(raw_bytes.as_slice()) {
-        return Err((409, format!("{page} 刚被修改，请刷新后重试")));
+        return Err((
+            409,
+            general::text(
+                &format!("{page} 刚被修改，请刷新后重试"),
+                &format!("{page} was just changed. Refresh and try again"),
+            )
+            .to_owned(),
+        ));
     }
     l0::persist_staged(staged, &path).map_err(|error| (500, error))
 }
