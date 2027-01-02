@@ -29,6 +29,16 @@ def fake_cli_launcher(script: Path) -> Path:
     return script.with_suffix(".cmd") if os.name == "nt" else script
 
 
+# Each new fake process owns a fresh session. print_command passes --resume=ID;
+# the single-turn wrapper uses --resume ID.
+CLAUDE_SESSION = (
+    "import sys, uuid\n"
+    "session = next((arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--resume=')), None)\n"
+    "if '--resume' in sys.argv: session = sys.argv[sys.argv.index('--resume') + 1]\n"
+    "if session is None: session = uuid.uuid4().hex\n"
+)
+
+
 # Fake Claude CLIs speak `--print` stream-json, which Claude dispatch no longer uses (ADR-0056).
 # The suite's autouse fixture switches Claude to it in-process; a child Python process that
 # dispatches to a fake Claude runs this first to do the same.

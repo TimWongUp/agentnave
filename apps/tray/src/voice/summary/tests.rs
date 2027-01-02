@@ -312,7 +312,7 @@ fn explicit_effort_is_sent_exactly_and_unsupported_effort_is_not_sent() {
 fn summary_model_route_returns_complete_ordered_metadata() {
     let server = FakeServer::start(1, |_| catalog());
     let directory = tempfile::tempdir().unwrap();
-    let mut settings = json!({
+    let settings = json!({
         "enabled":false,
         "engine":"elevenlabs",
         "rate":"normal",
@@ -321,19 +321,20 @@ fn summary_model_route_returns_complete_ordered_metadata() {
         "voices":{},
         "summary":summary_settings(&server.root, "custom", "opencode-go/deepseek-v4.1-flash")
     });
-    crate::settings::switch(directory.path(), json!({"voice": true}));
+    crate::settings::switch(directory.path(), json!({"voice": false}));
     storage::save_settings(directory.path(), &settings).unwrap();
     let path = "/app/voice/summary/models";
+    assert_eq!(
+        super::super::request(directory.path(), path, "POST", Some("1"), b"{}").status,
+        409
+    );
+    crate::settings::switch(directory.path(), json!({"voice": true}));
     assert_eq!(get(directory.path(), path).status, 405);
     assert_eq!(
         super::super::request(directory.path(), path, "POST", None, b"{}").status,
         403
     );
-    let disabled = super::super::request(directory.path(), path, "POST", Some("1"), b"{}");
-    assert_eq!(disabled.status, 400);
-    assert!(String::from_utf8_lossy(&disabled.body).contains("请先开启会议语音"));
-    settings["enabled"] = json!(true);
-    storage::save_settings(directory.path(), &settings).unwrap();
+    // Even with legacy voice.json#enabled == false, the extension switch alone unlocks summary models.
     let response = super::super::request(directory.path(), path, "POST", Some("1"), b"{}");
     assert_eq!(response.status, 200);
     let models: Value = serde_json::from_slice(&response.body).unwrap();

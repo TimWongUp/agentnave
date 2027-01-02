@@ -265,23 +265,26 @@ class _Transcript:
     effort: Callable[[dict[str, object]], object] | None = None
     timestamped: bool = True
     matches: Callable[[Path, str], bool] = lambda _path, _id: True
+    archive: tuple[str, str] | None = None  # folder and pattern of archived transcripts
 
 
 def _transcript(
     spec: _Transcript, native_id: str, home: Path | None = None
 ) -> tuple[Path, bytes] | None:
     """The session's transcript and the marker of lines that may name its model."""
-    root = (home if home is not None else _home(spec.variable, spec.default)) / spec.folder
-    pattern, marker = spec.pattern.format(id=native_id), spec.marker
+    base = home if home is not None else _home(spec.variable, spec.default)
+    places = [(spec.folder, spec.pattern), *([spec.archive] if spec.archive else [])]
     paths = [
         path
-        for path in root.glob(pattern)
+        for folder, pattern in places
+        for root in [base / folder]
+        for path in root.glob(pattern.format(id=native_id))
         if path.resolve().is_relative_to(root.resolve()) and spec.matches(path, native_id)
     ]
     if not paths:
         return None
     # A chat moved between worktrees leaves a stale copy in the old project's folder.
-    return max(paths, key=lambda path: path.stat().st_mtime_ns), marker
+    return max(paths, key=lambda path: path.stat().st_mtime_ns), spec.marker
 
 
 def _transcript_meta(
@@ -622,6 +625,8 @@ _CODEX_TRANSCRIPT = _Transcript(
     _codex_model,
     effort=_codex_effort,
     matches=_codex_rollout_matches,
+    # thread/archive moves the rollout here, as the bridge does after every turn (ADR-0120).
+    archive=("archived_sessions", "rollout-*-{id}*.jsonl"),
 )
 
 

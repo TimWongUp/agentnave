@@ -4,9 +4,13 @@
   const pages = [
     { prefix: "/settings/", cls: "office-settings", zh: "设置", en: "Settings" },
     { prefix: "/usage/", cls: "office-usage", zh: "用量", en: "Usage" },
-    { prefix: "/score/", cls: "office-score", zh: "打分", en: "Scoring" },
+    { prefix: "/score/", cls: "office-score" },
   ].map(page => ({ ...page, frame: null, loaded: false, language: "", pendingSection: null, pendingUninstall: false }));
-  const settings = pages[0];
+  const [settings, , scoring] = pages;
+  function pageTitle(page) {
+    if (page !== scoring) return AN.L(page.zh, page.en);
+    return AN.extensions()?.score === true ? AN.L("打分", "Scoring") : AN.L("选位", "Seat picks");
+  }
   let receiving = false;
   const header = document.querySelector("header.bar");
   const origin = location.origin === "null" ? "*" : location.origin;
@@ -22,7 +26,7 @@
     const url = new URL(path, location.href);
     if (url.protocol !== location.protocol || url.host !== location.host) return null;
     // Static previews carry their page and workspace in the query.
-    if (url.pathname.endsWith("/preview.html") && ["settings", "chat"].includes(url.searchParams.get("page"))) {
+    if (url.pathname.endsWith("/preview.html") && ["settings", "chat", "score"].includes(url.searchParams.get("page"))) {
       url.pathname = `/${url.searchParams.get("page")}/${url.searchParams.get("page") === "chat" ? encodeURIComponent(url.searchParams.get("group") || "") : ""}`;
     }
     return url;
@@ -52,7 +56,7 @@
     if (target.hash) page.pendingSection = target.hash;
     pages.filter(other => other !== page).forEach(hide);
     if (!page.frame) {
-      page.frame = AN.h(`iframe.${page.cls}`, { title: AN.L(page.zh, page.en), hidden: true });
+      page.frame = AN.h(`iframe.${page.cls}`, { hidden: true });
       const source = new URL(AN.href(target.pathname + target.search + target.hash), location.href);
       source.searchParams.set("embedded", "1");
       page.frame.src = source.href;
@@ -67,6 +71,7 @@
         deliverPending(page);
       }
     }
+    page.frame.title = pageTitle(page);
     page.frame.hidden = false;
     if (page.loaded) globalThis.ANMotion?.reveal?.(page.frame, { dy: 0, duration: "--dur-out" });
     document.getElementById("app").inert = true;
@@ -120,6 +125,7 @@
     else if (data.action === "ready") {
       const firstReady = !page.loaded;
       page.loaded = true;
+      if (page !== settings && AN.extensions?.()) send(page, { action: "extensions", values: AN.extensions() });
       deliverPending(page);
       if (typeof data.language === "string") {
         page.language = data.language;
@@ -141,6 +147,10 @@
       receiving = false;
       broadcast({ action: "model-names", full: data.full === true }, page);
     }
+  });
+  window.addEventListener("agentnave:extensions", event => {
+    if (scoring.frame) scoring.frame.title = pageTitle(scoring);
+    broadcast({ action: "extensions", values: event.detail }, settings);
   });
   document.addEventListener("visibilitychange", syncVisible);
   if (typeof MutationObserver === "function") {

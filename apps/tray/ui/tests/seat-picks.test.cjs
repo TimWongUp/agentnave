@@ -147,7 +147,7 @@ test("seats sharing a role are one kind: tiers, a summed share and each blocked 
 });
 
 // ---- page integration -------------------------------------------------------------------
-function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, failed: 0 }, skipped: 0, truncated: false }), scores = () => ({ tasks: [] }), storage = new Map(), language = false } = {}) {
+function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, failed: 0 }, skipped: 0, truncated: false }), scores = () => ({ tasks: [] }), storage = new Map(), language = false, score = true, hash = "" } = {}) {
   const log = [], timers = [];
   const localStorage = {
     getItem: key => storage.get(key) ?? null,
@@ -156,7 +156,12 @@ function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, 
   const page = createPage({
     "/app/scores": () => { log.push("scores"); return scores(); },
     "/app/seat-picks": () => { log.push("picks"); return picks(); },
-  }, { setTimeout: fn => timers.push(fn), clearTimeout() {}, localStorage });
+  }, { setTimeout: fn => timers.push(fn), clearTimeout() {}, localStorage, CustomEvent });
+  const events = new EventTarget();
+  page.context.window.addEventListener = events.addEventListener.bind(events);
+  page.context.window.dispatchEvent = events.dispatchEvent.bind(events);
+  page.context.location.hash = hash;
+  page.context.AN.setExtensions({ score });
   page.add("div", { id: "s-head" });
   page.add("div", { id: "s-body" });
   if (language) page.document.documentElement.lang = "en";
@@ -164,6 +169,63 @@ function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, 
   const next = async () => { timers.shift()(); await settle(); };
   return { ...page, log, timers, storage, next };
 }
+
+test("core picks stay live without scoring and preserve the saved page when toggled", async () => {
+  const storage = new Map([["agentnave.score.page", "score"]]);
+  const p = mount({ storage, score: false, language: true });
+  await settle();
+  const views = p.document.querySelector(".s-views");
+  assert.equal(views.hidden, true);
+  assert.equal(p.document.title, "Seat picks · AgentNave");
+  assert.equal(p.document.querySelector(".sp").hidden, false);
+  assert.equal(p.document.getElementById("s-body").hidden, true);
+  await p.next();
+  assert.deepEqual(p.log, ["picks", "picks"]);
+  assert.equal(storage.get("agentnave.score.page"), "score");
+  // Reuse the real message receiver, as when the office reopens a retained frame.
+  const parent = {};
+  p.context.window.parent = parent;
+  p.context.location.search = "?embedded=1";
+  p.load("settings-frame.js");
+  p.context.window.dispatchEvent(Object.assign(new Event("message"), {
+    source: parent, data: { type: "agentnave:settings", action: "extensions", values: { score: true } },
+  }));
+  await settle();
+  assert.equal(views.hidden, false);
+  assert.equal(p.document.title, "Scoring · AgentNave");
+  assert.equal(p.log.at(-1), "scores");
+});
+
+test("the extension link opens scoring on first load and on a retained page", async () => {
+  const storage = new Map([["agentnave.score.page", "picks"]]);
+  const direct = mount({ storage, hash: "#score" });
+  await settle();
+  assert.deepEqual(direct.log, ["scores"]);
+  const retained = mount({ storage });
+  await settle();
+  assert.deepEqual(retained.log, ["picks"]);
+  retained.context.location.hash = "#score";
+  retained.context.window.dispatchEvent(new Event("hashchange"));
+  await settle();
+  assert.equal(retained.log.at(-1), "scores");
+  assert.equal(retained.document.querySelector(".sp").hidden, true);
+
+  // The retained frame still has #score after a manual switch back to picks.
+  retained.document.querySelector('.s-views button[data-value="picks"]').emit("click");
+  await settle();
+  const { window } = retained.context;
+  window.parent = {};
+  retained.context.location.search = "?embedded=1";
+  retained.context.dispatchEvent = window.dispatchEvent;
+  retained.context.HashChangeEvent = Event;
+  retained.load("settings-frame.js");
+  window.dispatchEvent(Object.assign(new Event("message"), {
+    source: window.parent, data: { type: "agentnave:settings", action: "section", hash: "#score" },
+  }));
+  await settle();
+  assert.deepEqual(retained.log, ["picks", "scores", "picks", "scores"]);
+  assert.equal(storage.get("agentnave.score.page"), "picks");
+});
 
 test("the 打分 | 选位 switch remembers the last choice and the stage follows a pick live", async () => {
   const storage = new Map();
@@ -294,6 +356,7 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
     page.context.window.location = page.context.location;
     vm.runInContext(source("mock.js"), page.context);
     page.context.fetch = page.context.window.fetch;
+    page.context.AN.extensions = () => ({ score: false });
     page.add("div", { id: "s-head" });
     page.add("div", { id: "s-body" });
     if (lang) page.document.documentElement.lang = lang;

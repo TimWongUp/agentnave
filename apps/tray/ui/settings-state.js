@@ -901,7 +901,15 @@
 
   // An extension that is off has no section; one open at that moment gives way to the extensions page.
   function syncExtensionTabs() {
-    for (const [tab, key] of Object.entries(EXTENSION_TABS)) $("nav-" + tab).hidden = AN.extensions()[key] !== true;
+    const values = AN.extensions();
+    for (const [tab, key] of Object.entries(EXTENSION_TABS)) {
+      const nav = $("nav-" + tab);
+      if (nav) nav.hidden = values?.[key] !== true;
+    }
+    for (const key of EXTENSIONS) {
+      const link = $(`extension-${key}-link`);
+      if (link) link.hidden = values?.[key] !== true;
+    }
     if (extensionOff(currentTab)) setTab(currentTab);
   }
   window.addEventListener("agentnave:extensions", syncExtensionTabs);

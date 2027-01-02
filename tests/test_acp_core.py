@@ -12,12 +12,14 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from agentnave.acp_core import (
     Connection,
     Prompts,
+    RpcError,
     Turn,
     cancel_turn,
     classify_failure,
@@ -28,6 +30,7 @@ from agentnave.acp_core import (
     run_turn,
 )
 from agentnave.agy_acp.outcome import failure as agy_failure
+from agentnave.agy_acp.protocol import configure as agy_configure
 from agentnave.agy_acp.protocol import (
     current_model_effort as agy_current_model_effort,
 )
@@ -347,6 +350,73 @@ def _write_fake_acp(tmp_path: Path) -> Path:
     script = tmp_path / "fake_acp_server.py"
     script.write_text(_FAKE_STANDARD_ACP, encoding="utf-8")
     return script
+
+
+@pytest.mark.parametrize("rejected", [True, False])
+def test_no_model_list_does_not_imply_unavailability(rejected: bool) -> None:
+    conn = Mock(spec=Connection)
+    if rejected:
+        conn.call.side_effect = RpcError(
+            "session/set_config_option", {"code": -32602, "message": "invalid option"}
+        )
+    else:
+        conn.call.return_value = {"models": {"currentModelId": "previous"}}
+    with pytest.raises(ValueError) as failure:
+        agy_configure(conn, "sid", {}, {"model": "wanted"})
+    conn.call.assert_called_once()
+    message = str(failure.value)
+    assert "Antigravity session initialization returned no available model list" in message
+    assert "Cannot confirm requested model 'wanted'" in message and "is unavailable" not in message
+    assert ("-32602): invalid option" if rejected else "Current model: previous") in message
+
+
+@pytest.mark.parametrize("rejected", [True, False])
+def test_agy_family_listed_alongside_effort_slug(rejected: bool) -> None:
+    conn = Mock(spec=Connection)
+    session = {
+        "models": {"availableModels": [{"modelId": "gemini-example-low"}]},
+        "configOptions": [{"id": "model", "options": [{"value": "gemini-example"}]}],
+    }
+    if rejected:
+        conn.call.side_effect = RpcError(
+            "session/set_config_option", {"code": -32602, "message": "invalid effort"}
+        )
+    else:
+        conn.call.return_value = {
+            "models": {
+                "currentModelId": "previous",
+                "availableModels": [{"modelId": "gemini-example-low"}],
+            }
+        }
+    with pytest.raises(ValueError) as failure:
+        agy_configure(conn, "sid", session, {"model": "gemini-example"})
+    conn.call.assert_called_once()
+    message = str(failure.value)
+    assert "ACP did not confirm setting model 'gemini-example'" in message
+    assert ("-32602): invalid effort" if rejected else "Current model: previous") in message
+
+
+@pytest.mark.parametrize("source", ["initial", "changed"])
+@pytest.mark.parametrize("listed", [True, False])
+def test_unconfirmed_model_uses_reported_options(source: str, listed: bool) -> None:
+    conn = Mock(spec=Connection)
+    options = [{"value": "wanted" if listed else "wanted-plus"}, {"value": "other"}]
+    entry = {"id": "model", "options": options, "currentValue": "other"}
+    session = {"configOptions": [entry]} if source == "initial" else {}
+    conn.call.return_value = (
+        {"configOptions": [entry]}
+        if source == "changed"
+        else {"models": {"currentModelId": "other"}}
+    )
+    with pytest.raises(ValueError) as failure:
+        configure(conn, "sid", session, {"model": "wanted"})
+    conn.call.assert_called_once()
+    message = str(failure.value)
+    if listed:
+        assert "ACP did not confirm setting model 'wanted'" in message
+        assert "Current model: other" in message and "unavailable" not in message
+    else:
+        assert "model 'wanted' is unavailable. Available: wanted-plus, other" in message
 
 
 def test_generic_initialize_new_and_prompt_streaming(

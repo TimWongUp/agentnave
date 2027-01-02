@@ -148,23 +148,38 @@ def current_model(session: Message, *, combine_effort_suffix: bool = False) -> s
     return current_model_effort(session, combine_effort_suffix=combine_effort_suffix)[0]
 
 
-def _available(session: Message, key: str) -> str:
-    if key == "model":
-        options = objects(obj(session.get("models")).get("availableModels"))
-        slugs = [item["modelId"] for item in options if isinstance(item.get("modelId"), str)]
-        if slugs:
-            return ", ".join(slugs)
+def _available(session: Message, key: str) -> list[str]:
     if key == "mode" and not _config(session, key):
-        return ", ".join(
+        return [
             str(item["id"])
             for item in objects(obj(session.get("modes")).get("availableModes"))
             if "id" in item
-        )
-    return ", ".join(
+        ]
+    values = [
         str(item["value"])
         for item in objects(_config(session, key).get("options"))
-        if "value" in item
-    )
+        if item.get("value") not in (None, "")
+    ]
+    if key != "model":
+        return values
+    # agy can list effort-specific IDs in models and family IDs in configOptions.
+    options = objects(obj(session.get("models")).get("availableModels"))
+    slugs = [slug for item in options if isinstance(slug := item.get("modelId"), str) and slug]
+    return list(dict.fromkeys([*slugs, *values]))
+
+
+def _model_error(label: str, wanted: str, available: list[str], detail: str) -> ValueError:
+    if available and wanted not in available:
+        return ValueError(
+            f"{label} model {wanted!r} is unavailable. Available: {', '.join(available)}"
+        )
+    if not available:
+        return ValueError(
+            f"{label} session initialization returned no available model list. "
+            f"Cannot confirm requested model {wanted!r}. {detail}. "
+            "This does not mean the model was removed. Retry or check CLI startup and sign-in."
+        )
+    return ValueError(f"{label}: ACP did not confirm setting model {wanted!r}. {detail}")
 
 
 def _selected(
@@ -195,16 +210,11 @@ def _set_config(
         session, key, wanted, combine_effort_suffix=combine_effort_suffix
     ):
         return
-    available = _available(session, key) or unavailable_hint
-    invalid = f"{label} {key} {wanted!r} is unavailable. Available: {available}"
+    available = _available(session, key)
+    invalid = f"{label} {key} {wanted!r} is unavailable. Available: {', '.join(available) or unavailable_hint}"
     try:
         if key == "mode" and not entry:
-            available_modes = {
-                str(item["id"])
-                for item in objects(obj(session.get("modes")).get("availableModes"))
-                if "id" in item
-            }
-            if available_modes and wanted not in available_modes:
+            if available and wanted not in available:
                 raise ValueError(invalid)
             parameters = {"sessionId": sid, "modeId": wanted}
             result = connection.call(
@@ -224,8 +234,20 @@ def _set_config(
     except RpcError as exc:
         if exc.code != -32602:
             raise
+        if key == "model":
+            raise _model_error(
+                label, wanted, available, f"ACP rejected the setting (-32602): {exc.detail}"
+            ) from exc
         raise ValueError(invalid) from exc
     if not _selected(changed, key, wanted, combine_effort_suffix=combine_effort_suffix):
+        if key == "model":
+            selected = current_model(changed, combine_effort_suffix=combine_effort_suffix)
+            raise _model_error(
+                label,
+                wanted,
+                list(dict.fromkeys([*_available(changed, key), *available])),
+                f"Current model: {selected or 'not reported'}",
+            )
         raise ValueError(invalid)
     for field in ("configOptions", "models", "modes"):
         if field in changed:

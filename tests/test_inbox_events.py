@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from fake_cli import write_fake_cli
+from fake_cli import CLAUDE_SESSION, write_fake_cli
 from mcp import Client
 
 from agentnave import mcp_runtime
@@ -282,7 +282,8 @@ async def test_dispatch_and_wait_flush_inbox_snapshot_synchronously(
         f"gate = pathlib.Path({str(gate_one)!r}) if 'ONE' in prompt else pathlib.Path({str(gate_two)!r})\n"
         "while not gate.exists():\n"
         "    time.sleep(0.01)\n"
-        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': 's1', 'num_turns': 1}))\n",
+        f"{CLAUDE_SESSION}"
+        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': session, 'num_turns': 1}))\n",
     )
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 from collections.abc import Callable
@@ -298,6 +299,43 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
+    def _check_meeting_health(self, group_id: str, seat_ids: list[str]) -> None:
+        health = provider_health.active(self.root)
+        seats = {seat.id: seat for seat in self.records[group_id].state.seats}
+        passed: list[str] = []
+        blocked: list[str] = []
+        for seat_id in seat_ids:
+            if (seat := seats.get(seat_id)) is None:
+                continue  # Group validates unknown ids.
+            model = provider_health.model_option(seat.provider_options)
+            match = provider_health.matching(health, seat.provider, model, seat.account)
+            if not match:
+                passed.append(seat_id)
+                continue
+            scope, reason = match
+            cause = (
+                "frozen by the user"
+                if reason["code"] == "frozen"
+                else f"cooling down after {reason['code']}"
+            )
+            blocked.append(
+                f"seat_id={seat_id} ({seat.provider}, account={seat.account or 'default'}"
+                + (f", model={scope}" if scope else "")
+                + f") {cause} until {reason['until'] or 'cleared'}"
+            )
+        if blocked:
+            guidance = (
+                f"To try the seats that passed the health check, use the same group_id with "
+                f"seats={json.dumps(passed)}"
+                if passed
+                else "None of the requested seats passed the health check. Cannot continue with them"
+            )
+            raise ValueError(
+                f"group_id={group_id}. {'. '.join(blocked)}. {guidance}. "
+                "The user can lift a freeze or clear a cooldown in App, "
+                "or ask you to call clear_provider_cooldown"
+            )
+
     def run(
         self,
         group_id: str,
@@ -328,18 +366,7 @@ class Conversations(ConversationStore):
                 raise ValueError("answers are waiting for review; call decide_answers first")
             if group.active is not None:
                 raise ValueError("this group already has a running round; wait for or cancel it")
-            provider_health.check(
-                self.root,
-                (
-                    (
-                        seat.provider,
-                        seat.account,
-                        provider_health.model_option(seat.provider_options),
-                    )
-                    for seat in state.seats
-                    if seat.id in seat_ids
-                ),
-            )
+            self._check_meeting_health(group_id, seat_ids)
             # A parallel round starts every seat at once; a serial one runs a seat at a time.
             self._check_capacity(len(seat_ids) if order == "parallel" else 1)
             reported_model, reported_effort = self._manager_meta(state.manager_session)
@@ -556,7 +583,11 @@ class Conversations(ConversationStore):
         return found
 
     def running_writer_cwds(
-        self, manager_session_id: str | None, *, workspace: str | None = None
+        self,
+        manager_session_id: str | None,
+        *,
+        workspace: str | None = None,
+        exclude_session_id: str | None = None,
     ) -> list[Path]:
         """Where this boss's running private write tasks work; every boss's without an identity,
         as with the inbox. workspace names the boss's workspace directly instead."""
@@ -576,7 +607,11 @@ class Conversations(ConversationStore):
             ):
                 continue
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
-            if task is not None and task.access == "write":
+            if task is None:
+                continue
+            if exclude_session_id is not None and task.session_id == exclude_session_id:
+                continue
+            if task.access == "write":
                 found.append(listing.cwd)
         # Write seats of running rounds, such as a bot room seat sleeping on its children. A
         # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so

@@ -536,5 +536,103 @@ fn the_extension_switch_closes_the_voice_routes() {
             (&state()["enabled"], &state()["extension"]),
             (&json!(true), &json!(true))
         );
+        // Legacy voice.json#enabled=false must not lock out voice once the extension switch is on.
+        let mut legacy_off = settings.clone();
+        legacy_off["enabled"] = json!(false);
+        storage::save_settings(root, &legacy_off).unwrap();
+        assert_eq!(
+            (&state()["enabled"], &state()["extension"]),
+            (&json!(true), &json!(true))
+        );
+        let speak_reply = request(
+            root,
+            "/app/voice/speak",
+            "POST",
+            Some("1"),
+            json!({"family": null, "text": "大家好。", "full": true})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(speak_reply.status, 400);
+        assert!(String::from_utf8_lossy(&speak_reply.body).contains("请先保存所选引擎的 API 密钥"));
+        let voices_reply = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
+        assert_eq!(voices_reply.status, 400);
+        assert!(
+            String::from_utf8_lossy(&voices_reply.body).contains("请先保存所选引擎的 API 密钥")
+        );
     }
+}
+
+#[test]
+fn legacy_off_with_key_stays_off_and_deleting_last_key_pins_inferred_extension() {
+    if crate::PREVIEW {
+        return;
+    }
+    // Finding 1: explicit voice.json#enabled=false with saved key stays off on upgrade.
+    let dir_off = tempfile::tempdir().unwrap();
+    let root_off = dir_off.path();
+    let mut off_settings = storage::read_settings(root_off).unwrap();
+    off_settings["enabled"] = json!(false);
+    storage::save_settings(root_off, &off_settings).unwrap();
+    storage::save_key(root_off, &json!({"engine": "elevenlabs", "key": "old-key"})).unwrap();
+    let state_off: Value =
+        serde_json::from_slice(&request(root_off, "/app/voice", "GET", None, b"").body).unwrap();
+    assert_eq!(
+        (&state_off["enabled"], &state_off["extension"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(
+        request(
+            root_off,
+            "/app/voice/speak",
+            "POST",
+            Some("1"),
+            json!({"family": null, "text": "大家好。", "full": true})
+                .to_string()
+                .as_bytes()
+        )
+        .status,
+        409
+    );
+    assert_eq!(
+        request(root_off, "/app/voice/voices/elevenlabs", "GET", None, b"").status,
+        409
+    );
+
+    // Finding 2: deleting the last key when voice was inferred on pins extensions.voice=true,
+    // so the user can immediately paste a replacement key without getting 409.
+    let dir_pin = tempfile::tempdir().unwrap();
+    let root_pin = dir_pin.path();
+    storage::save_key(root_pin, &json!({"engine": "elevenlabs", "key": "old-key"})).unwrap();
+    let del_reply = request(
+        root_pin,
+        "/app/voice/key",
+        "POST",
+        Some("1"),
+        json!({"engine": "elevenlabs", "key": ""})
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(del_reply.status, 200);
+    let after_del: Value = serde_json::from_slice(&del_reply.body).unwrap();
+    assert_eq!(
+        (
+            &after_del["enabled"],
+            &after_del["extension"],
+            &after_del["keys"]["elevenlabs"]
+        ),
+        (&json!(true), &json!(true), &json!(false))
+    );
+    let put_reply = request(
+        root_pin,
+        "/app/voice/key",
+        "POST",
+        Some("1"),
+        json!({"engine": "elevenlabs", "key": "new-key"})
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(put_reply.status, 200);
+    let after_put: Value = serde_json::from_slice(&put_reply.body).unwrap();
+    assert_eq!(after_put["keys"]["elevenlabs"], json!(true));
 }

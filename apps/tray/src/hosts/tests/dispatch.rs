@@ -24,9 +24,9 @@ fn connect_and_refresh_expose_dispatch_without_overwriting_other_tool_settings()
             "agy",
             json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": false}}}),
             if cfg!(windows) {
-                json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": false}}})
+                json!({"tools": {"wait": {"custom": true, "eager": true}, "start_agent": {"timeout": 42, "eager": false}}})
             } else {
-                json!({"tools": {"wait": {"custom": true, "background": "always"}, "start_agent": {"timeout": 42, "eager": false}}})
+                json!({"tools": {"wait": {"custom": true, "background": "always", "eager": true}, "start_agent": {"timeout": 42, "eager": false}}})
             },
         ),
         (
@@ -218,7 +218,9 @@ fn antigravity_background_wait_stays_on_in_every_mode_and_preserves_user_setting
     save_mode("split");
     assert_eq!(
         tools(),
-        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "always"}}))
+        Some(
+            json!({"start_agent": {"eager": true}, "wait": {"background": "always", "eager": true}})
+        )
     );
     let bytes_after_split = fs::read(&agy.config).unwrap();
     post_host(&data, &state, "/app/hosts/refresh", json!({}));
@@ -227,10 +229,12 @@ fn antigravity_background_wait_stays_on_in_every_mode_and_preserves_user_setting
     save_mode("decision");
     assert_eq!(
         tools(),
-        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "always"}}))
+        Some(
+            json!({"start_agent": {"eager": true}, "wait": {"background": "always", "eager": true}})
+        )
     );
 
-    // Meetings-only mode removes start_agent.eager but keeps wait.background.
+    // Meetings-only mode removes start_agent.eager and wait.eager but keeps wait.background.
     save_mode("meetings");
     assert_eq!(tools(), Some(json!({"wait": {"background": "always"}})));
 
@@ -245,10 +249,156 @@ fn antigravity_background_wait_stays_on_in_every_mode_and_preserves_user_setting
     save_mode("split");
     assert_eq!(
         tools(),
-        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "off"}}))
+        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "off", "eager": true}}))
     );
     save_mode("off");
     assert_eq!(tools(), Some(json!({"wait": {"background": "off"}})));
+}
+
+#[test]
+fn antigravity_wait_eager_follows_dispatch_mode_and_preserves_user_override_and_mtime() {
+    use std::time::{Duration, SystemTime};
+
+    let (_temp, mut hosts) = fixture();
+    let data = hosts.context.data.clone();
+    let home = hosts.context.home.clone();
+    use_current_service(&hosts);
+    executable_file(&hosts.context.search[0].join("agy"), "#!/bin/sh\nexit 99\n");
+
+    // Also create a T3 Antigravity profile to verify T3 rows never receive wait.eager.
+    let t3_profile = home.join(".t3/userdata/providers/antigravity/1234567890abcdef");
+    fs::create_dir_all(t3_profile.join("antigravity-acp")).unwrap();
+    fs::create_dir_all(t3_profile.join("config")).unwrap();
+    hosts.t3_antigravity_homes = hosts.other_t3_antigravity_homes();
+    let agy = host(&hosts, "antigravity");
+    let t3_id = "antigravity@t3-12345678";
+    let t3_agy = host(&hosts, t3_id);
+
+    let state = Mutex::new(Some(hosts));
+    for id in ["antigravity", t3_id] {
+        let connected = post_host(&data, &state, "/app/hosts/connect", json!({"id": id}));
+        assert_eq!(connected["ok"], true, "{id}: {connected}");
+    }
+
+    let save_mode = |preset| {
+        let payload = json!({"version": 1, "preset": preset});
+        let saved = body(orchestration_request(
+            &data,
+            &state,
+            "POST",
+            "/app/orchestration",
+            Some("1"),
+            payload.to_string().as_bytes(),
+        ));
+        assert_eq!(saved["saved"], true, "{saved}");
+        assert_eq!(saved["failures"], json!([]), "{saved}");
+    };
+    let save_t3 = |enabled| {
+        let payload = json!({
+            "version": 1, "enabled": enabled, "bosses": ["antigravity"],
+            "seats": [{"id": "work", "kind": "worker", "access": "write", "role": "执行",
+                "description": "改代码", "difficulty": "easy", "candidates": [
+                    {"instance": "codex", "model": "m", "options": []}
+                ]}]
+        });
+        let saved = body(t3_request(
+            &data,
+            &state,
+            "POST",
+            "/app/t3-seats",
+            Some("1"),
+            payload.to_string().as_bytes(),
+        ));
+        assert_eq!(saved["saved"], true, "{saved}");
+        assert_eq!(saved["failures"], json!([]), "{saved}");
+    };
+    let tools_of = |row: &Host| row.read().unwrap().entry.unwrap().get("tools").cloned();
+    let expected_active_wait = if cfg!(windows) {
+        json!({"eager": true})
+    } else {
+        json!({"background": "always", "eager": true})
+    };
+
+    // 1. Ordinary Antigravity active dispatch gets start_agent.eager, wait.eager, and (on non-Windows) wait.background.
+    save_mode("split");
+    assert_eq!(
+        tools_of(&agy),
+        Some(json!({"start_agent": {"eager": true}, "wait": expected_active_wait}))
+    );
+    assert_eq!(
+        tools_of(&t3_agy),
+        Some(json!({"start_agent": {"eager": true}}))
+    );
+
+    // 2. Idempotent sync skips disk writes and preserves mcp_config.json mtime.
+    let earlier = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&agy.config)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let mtime_before = fs::metadata(&agy.config).unwrap().modified().unwrap();
+    let bytes_before = fs::read(&agy.config).unwrap();
+    post_host(&data, &state, "/app/hosts/refresh", json!({}));
+    save_mode("split");
+    assert_eq!(fs::read(&agy.config).unwrap(), bytes_before);
+    assert_eq!(
+        fs::metadata(&agy.config).unwrap().modified().unwrap(),
+        mtime_before
+    );
+
+    // 3. T3 mode (recommend_seat) on T3 row never adds wait.eager.
+    save_t3(true);
+    assert_eq!(
+        tools_of(&t3_agy),
+        Some(json!({"recommend_seat": {"eager": true}}))
+    );
+
+    // 4. Switching to meetings or off cleans up managed wait.eager while keeping custom fields and wait.background.
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&agy.config).unwrap()).unwrap();
+    raw["mcpServers"]["agentnave"]["tools"]["wait"]["custom"] = json!(true);
+    save(&agy.config, &raw.to_string());
+    let expected_inactive_wait = if cfg!(windows) {
+        json!({"custom": true})
+    } else {
+        json!({"background": "always", "custom": true})
+    };
+    save_mode("meetings");
+    assert_eq!(
+        tools_of(&agy),
+        Some(json!({"wait": expected_inactive_wait}))
+    );
+    save_mode("off");
+    assert_eq!(
+        tools_of(&agy),
+        Some(json!({"wait": expected_inactive_wait}))
+    );
+
+    // 5. Explicit user wait.eager=false is never overwritten on active sync nor removed on off/meetings.
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&agy.config).unwrap()).unwrap();
+    raw["mcpServers"]["agentnave"]["tools"]["wait"]["eager"] = json!(false);
+    save(&agy.config, &raw.to_string());
+    let expected_user_false_wait = if cfg!(windows) {
+        json!({"custom": true, "eager": false})
+    } else {
+        json!({"background": "always", "custom": true, "eager": false})
+    };
+    save_mode("split");
+    assert_eq!(
+        tools_of(&agy),
+        Some(json!({"start_agent": {"eager": true}, "wait": expected_user_false_wait}))
+    );
+    save_mode("meetings");
+    assert_eq!(
+        tools_of(&agy),
+        Some(json!({"wait": expected_user_false_wait}))
+    );
+    save_mode("off");
+    assert_eq!(
+        tools_of(&agy),
+        Some(json!({"wait": expected_user_false_wait}))
+    );
 }
 
 #[test]

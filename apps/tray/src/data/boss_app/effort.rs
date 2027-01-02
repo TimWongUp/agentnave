@@ -37,34 +37,35 @@ struct CachedEffort {
 
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedEffort>>> = LazyLock::new(Mutex::default);
 
-pub(super) fn claude(file: &Path) -> Option<String> {
-    cached(file, |file, len, floor, chunks| {
+pub(super) fn claude(file: &Path, files: &mut super::SessionFiles) -> Option<String> {
+    cached(file, files, |file, len, floor, chunks| {
         scan_back(file, len, floor, chunks, parse_claude)
     })
 }
 
-pub(super) fn codex(file: &Path) -> Option<String> {
+pub(super) fn codex(file: &Path, files: &mut super::SessionFiles) -> Option<String> {
     // Archived `.zst` rollouts are not streamed in full just for an effort label.
     if file_name(file).ends_with(".zst") || file_name(file).ends_with(".zstd") {
         return None;
     }
-    cached(file, |file, len, floor, chunks| {
+    cached(file, files, |file, len, floor, chunks| {
         scan_back(file, len, floor, chunks, parse_codex)
     })
 }
 
-pub(super) fn pi(file: &Path) -> Option<String> {
-    cached(file, |file, len, floor, chunks| {
+pub(super) fn pi(file: &Path, files: &mut super::SessionFiles) -> Option<String> {
+    cached(file, files, |file, len, floor, chunks| {
         scan_back(file, len, floor, chunks, parse_pi)
     })
 }
 
 fn cached(
     file: &Path,
+    files: &mut super::SessionFiles,
     read: impl FnOnce(&Path, u64, u64, usize) -> std::io::Result<Scan>,
 ) -> Option<String> {
-    let meta = fs::metadata(file).ok()?;
-    let (len, modified) = (meta.len(), meta.modified().ok());
+    let meta = files.stamp(file)?;
+    let (len, modified) = (meta.len, meta.modified);
     let known = CACHE
         .lock()
         .unwrap_or_else(|p| p.into_inner())

@@ -96,7 +96,10 @@ def validate_invocation_inputs(
     normalized_provider = provider.strip().lower()
     if not cwd.is_absolute():
         raise ValueError("cwd must be an absolute path")
-    resolved_cwd = cwd.resolve()
+    try:
+        resolved_cwd = cwd.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"cwd cannot be resolved: {cwd} ({exc})") from exc
     if not normalized_provider:
         raise ValueError("provider must not be empty")
     if not prompt.strip():

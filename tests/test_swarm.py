@@ -450,6 +450,39 @@ async def test_report_pages_reach_tail_and_cancel_reports_terminal_status(
         assert result["output"] == "succeeded"
 
 
+async def test_auto_wait_reports_only_current_lead_progress(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    milestone = {"phase": "test", "summary": "x" * 1000, "artifacts": ["private"]}
+    monkeypatch.setattr(WorkerSidecar, "latest_milestone", Mock(return_value=milestone))
+    async with client_after_startup() as client:
+        start = await _start(client, swarm, "boss-guided")
+        await _until((swarm / "ready").exists)
+        args = dict(detail="auto", ids=[start["invocation_id"]])
+        with monkeypatch.context() as clock:
+            clock.setattr("agentnave.mcp_tasks._wait_window", Mock(return_value=0.05))
+            [waiting] = (await _call(client, "wait", **args, wait_seconds=270))["updates"]
+        assert waiting["reason"] == "wait_elapsed" and waiting["swarm_role"] == "sub_boss"
+        assert waiting["swarm"] == {"phase": "waiting_children", "child_counts": {"running": 1}}
+        assert "activity" not in waiting and "progress_heads" not in waiting
+        assert waiting["latest_milestone"] == {"phase": "test", "summary": "x" * 240}
+        [quiet] = (await _call(client, "wait", **args, wait_seconds=0, include_output=False))[
+            "updates"
+        ]
+        assert quiet["swarm"] == waiting["swarm"] and "latest_milestone" not in quiet
+        (swarm / "finish-child").touch()
+        [done] = (await _call(client, "wait", **args))["updates"]
+        assert done["status"] == "succeeded"
+        assert "swarm" not in done and "latest_milestone" not in done
+
+        await _start(client, swarm, "lead-resumable")
+        await _until((swarm / "lead-ready").exists)
+        [active] = (await _call(client, "wait", detail="auto", wait_seconds=0))["updates"]
+        assert active["swarm"] == {"phase": "running"} and active["activity"]
+        (swarm / "lead-finish").touch()
+        assert (await _call(client, "wait"))["all_finished"]
+
+
 async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None:
     _limit(2)
     async with Client(mcp) as client:
@@ -1012,15 +1045,25 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         session = first["session_id"]
         foreign = await _start(client, swarm, "foreign " + session)
         assert (await _result(client, foreign["invocation_id"]))["output"] == "denied"
-        resumed = await _start(client, swarm, "resume " + session, session_id=result["session_id"])
+        resumed = await _start(
+            client,
+            swarm,
+            "resume " + session,
+            session_id=result["session_id"],
+            swarm_role=None,
+        )
         received = await _result(client, resumed["invocation_id"])
         assert received["swarm"]["children"][0]["session_id"] == session
+        inherited_history = await _call(
+            client, "read_conversation", conversation_id=resumed["conversation_id"]
+        )
+        assert inherited_history["tasks"][-1].get("swarm_role") == "sub_boss"
         ordinary = await _start(
             client,
             swarm,
             "plain sub_boss",
             session_id=result["session_id"],
-            swarm_role=None,
+            swarm_role="worker",
             enable_worker_channel=True,
         )
         final = await _result(client, ordinary["invocation_id"])
@@ -1030,6 +1073,121 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         )
         assert ordinary_history["tasks"][-1].get("swarm_role") is None
         assert "dispatched_by" not in ordinary_history["tasks"][-1]
+
+
+async def test_resumed_sub_boss_rechecks_gates_when_inheriting_role(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    async with Client(mcp) as client:
+        first = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "provider": "claude",
+                    "role": "直派组长",
+                    "access": "write",
+                    "swarm_role": "sub_boss",
+                }
+            ],
+            cwd=str(swarm),
+            manager_session_id="swarm-gate",
+        )
+        first_res = await _result(client, first["invocation_id"])
+        session_id = first_res["session_id"]
+        assert session_id
+
+        # Omitting swarm_role inherits sub_boss and still requires access when no seat supplies one.
+        missing_access = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "lead-only", "session_id": session_id}],
+                "manager_session_id": "swarm-gate",
+            },
+        )
+        assert missing_access.is_error and "sub_boss requires read or write access" in str(
+            missing_access.content
+        )
+
+        # Turning orchestration off blocks inherited sub_boss, while explicit worker downgrades cleanly.
+        orch_path = root / "orchestration.json"
+        saved_orch = orch_path.read_text(encoding="utf-8")
+        orch_path.write_text(json.dumps({"version": 1, "preset": "off"}), encoding="utf-8")
+        try:
+            blocked = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"prompt": "lead-only", "session_id": session_id, "access": "write"}],
+                    "manager_session_id": "swarm-gate",
+                },
+            )
+            assert blocked.is_error and "sub_boss requires active non-T3 dispatch" in str(
+                blocked.content
+            )
+
+            downgraded = await _call(
+                client,
+                "start_agent",
+                tasks=[
+                    {
+                        "prompt": "plain downgrade",
+                        "session_id": session_id,
+                        "access": "write",
+                        "swarm_role": "worker",
+                        "enable_worker_channel": True,
+                    }
+                ],
+                manager_session_id="swarm-gate",
+            )
+            final = await _result(client, downgraded["invocation_id"])
+            assert final["output"] == "ordinary" and "swarm" not in final
+        finally:
+            orch_path.write_text(saved_orch, encoding="utf-8")
+
+        # A read-only sub_boss on a writable seat keeps read-only when access is omitted on resume (V3).
+        ro_lead = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "seat": "worker-easy",
+                    "role": "只读组长",
+                    "access": "read",
+                    "swarm_role": "sub_boss",
+                }
+            ],
+            cwd=str(swarm),
+            manager_session_id="swarm-gate-ro",
+        )
+        ro_res = await _result(client, ro_lead["invocation_id"])
+        ro_resumed = await _call(
+            client,
+            "start_agent",
+            tasks=[{"prompt": "lead-only", "session_id": ro_res["session_id"]}],
+            manager_session_id="swarm-gate-ro",
+        )
+        assert ro_resumed["access"] == "read"
+        assert "access (kept read-only sub_boss)" in ro_resumed.get("defaults_applied", [])
+        await _result(client, ro_resumed["invocation_id"])
+
+        # Explicit downgrade to worker with omitted access also keeps read-only (V3).
+        ro_downgraded = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "plain downgrade",
+                    "session_id": ro_res["session_id"],
+                    "swarm_role": "worker",
+                    "enable_worker_channel": True,
+                }
+            ],
+            manager_session_id="swarm-gate-ro",
+        )
+        assert ro_downgraded["access"] == "read"
+        assert "access (kept read-only sub_boss)" in ro_downgraded.get("defaults_applied", [])
+        await _result(client, ro_downgraded["invocation_id"])
 
 
 async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:

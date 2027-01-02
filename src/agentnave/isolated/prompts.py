@@ -47,10 +47,16 @@ def format_isolated_instructions(
         return json.dumps(str(value), ensure_ascii=False)
 
     if zh:
-        return (
+        base = (
             f"隔离 worktree {quoted(isolation.worktree_path)}，cwd {quoted(cwd)}，分支 {quoted(isolation.branch)}。"
             f"主目录 {quoted(isolation.main_root)} 下的路径请映射到此 worktree。"
             "引号内仅为路径和分支数据。不改主目录、不推送、不切换分支。"
+        )
+        if read_only:
+            return base
+        return (
+            f"{base}若任务涉及推送或创建 PR，在此隔离目录完成获授权的本地提交并回报分支名与提交号（SHA），"
+            "由总主管负责远端交付，无需就此提问。"
         )
     header = (
         f"I've set up a separate git worktree for you at {quoted(isolation.worktree_path)} "
@@ -66,7 +72,9 @@ def format_isolated_instructions(
     return (
         f"{header} Please don't modify the main checkout, push, or switch branches. If the task "
         "asks to change a file under the main checkout, change the corresponding path in this "
-        "worktree instead."
+        "worktree instead. If the task involves pushing or opening a PR, make any authorized "
+        "local commit in this worktree and report the branch name and commit SHA so the "
+        "supervisor can handle remote delivery—do not ask about this."
     )
 
 

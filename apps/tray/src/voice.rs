@@ -72,7 +72,7 @@ fn http(request: reqwest::blocking::RequestBuilder, key: &str) -> Result<Vec<u8>
         let code = status.as_u16();
         return Err(match code {
             401 | 403 => {
-                "语音服务密钥无效或无权限，请到「设置 → 语音」核对并重新保存 API 密钥".into()
+                "语音服务密钥无效或无权限，请到「设置 → 语音播报」核对并重新保存 API 密钥".into()
             }
             402 => "语音服务余额不足或账单异常，请检查账户余额后再试".into(),
             429 => "语音服务请求过快或额度已用完，请稍后再试".into(),
@@ -196,9 +196,7 @@ pub fn get(shared: &Path, path: &str) -> Response {
         if path == "/app/voice" {
             let mut state = storage::public_state(settings, &keys);
             state["extension"] = json!(extension);
-            if !extension {
-                state["enabled"] = json!(false);
-            }
+            state["enabled"] = json!(extension);
             return Ok(state);
         }
         let (kind, engine) = path
@@ -213,9 +211,9 @@ pub fn get(shared: &Path, path: &str) -> Response {
         if (kind, engine) == ("models", "minimax") {
             return Ok(listed(&minimax::models()));
         }
-        // Catalogs never contact the network while voice is disabled.
-        if settings["enabled"] != true {
-            return Err("请先开启会议语音再读取音色".into());
+        // Catalogs never contact the network while the voice extension is off.
+        if !extension {
+            return Err("语音播报扩展未开启，请先在「设置 → 扩展」开启".into());
         }
         Ok(listed(&catalog(&settings, &keys, engine, kind)?))
     })();
@@ -269,22 +267,26 @@ pub fn request(
     let root = root(shared);
     let result = match path {
         "/app/voice" if !crate::settings::extension_on(shared, "voice") => return extension_off(),
-        "/app/voice" => storage::save_settings(&root, &payload).map(|()| get(shared, "/app/voice")),
-        "/app/voice/key" => storage::save_key(&root, &payload).map(|()| {
-            CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            get(shared, "/app/voice")
-        }),
+        "/app/voice" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| storage::save_settings(&root, &payload))
+            .map(|()| get(shared, "/app/voice")),
+        "/app/voice/key" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| storage::save_key(&root, &payload))
+            .map(|()| {
+                CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                get(shared, "/app/voice")
+            }),
         "/app/voice/speak" => speak(&root, &payload),
         "/app/voice/cache/clear" => {
             storage::clear_cache(&root).map(|()| Response::json(&json!({"cleared": true})))
         }
         "/app/voice/summary/models" => summary_models(&root),
-        "/app/voice/chatgpt/start" => {
-            summary::chatgpt::start(&root, shared).map(|()| get(shared, "/app/voice"))
-        }
-        "/app/voice/chatgpt/sign-out" => {
-            summary::chatgpt::sign_out(&root).map(|()| get(shared, "/app/voice"))
-        }
+        "/app/voice/chatgpt/start" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| summary::chatgpt::start(&root, shared))
+            .map(|()| get(shared, "/app/voice")),
+        "/app/voice/chatgpt/sign-out" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| summary::chatgpt::sign_out(&root))
+            .map(|()| get(shared, "/app/voice")),
         _ => return Response::error(404, "没有此语音路由"),
     };
     match result {
@@ -295,9 +297,6 @@ pub fn request(
 
 fn summary_models(root: &Path) -> Result<Response, String> {
     let settings = storage::read_settings(root)?;
-    if settings["enabled"] != true {
-        return Err("请先开启会议语音再读取摘要模型".into());
-    }
     let keys = storage::read_keys(root)?;
     let key = summary::key_of(&keys, &settings["summary"]);
     let models = summary::models(root, &settings["summary"], key)?;
@@ -306,9 +305,6 @@ fn summary_models(root: &Path) -> Result<Response, String> {
 
 fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
     let settings = storage::read_settings(root)?;
-    if settings["enabled"] != true {
-        return Err("语音播报尚未开启".into());
-    }
     let family = match payload.get("family") {
         None | Some(Value::Null) => "default",
         Some(Value::String(s))

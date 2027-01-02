@@ -86,7 +86,10 @@ pub(super) fn public_state(mut settings: Value, keys: &Value) -> Value {
     settings
 }
 pub(super) fn validate(value: &Value) -> Result<Value, String> {
-    let enabled = value["enabled"].as_bool().ok_or("enabled 必须为布尔值")?;
+    let enabled = match value.get("enabled") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("enabled 必须为布尔值")?,
+    };
     let listen_minutes = match value.get("listen_minutes") {
         None => 60,
         Some(value) => value

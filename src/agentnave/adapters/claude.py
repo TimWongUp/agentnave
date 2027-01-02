@@ -268,6 +268,9 @@ class ClaudeAdapter(AdapterHooks):
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         return True
 
+    def terminal_event(self, event: dict[str, object]) -> bool:
+        return event.get("type") == "result"
+
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
         return prompt_from_event(event)
 

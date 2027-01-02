@@ -15,7 +15,7 @@ AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agent
 
 ## 开会议室
 
-`run_round(title, cwd, prompt, manager_session_id, members?, seats?, order?, review?, isolated?)` 一次新建会议室并启动第 1 轮，返回的 `group_id` 也是会话 ID；只准备会议室时传 `members`、省略 `prompt` 和 `seats`。省略 `members` 和 `seats` 时服务按 App 开会席位及备选建会，有空位时自动从可用会议默认组员补齐并全体答第 1 轮（席位 id 按主选 CLI 依次命名：codex、claude、claude-2…，用了备选也不变）。之后用 `run_round(group_id, seats, order, prompt, manager_session_id)` 继续，重启后仍可用同一 ID，各席续接自己的原生会话。
+`run_round(title, cwd, manager_session_id, prompt?, members?, seats?, order?, review?, isolated?)` 返回的 `group_id` 也是会话 ID。只建室时省略 `prompt` 和 `seats`，可传 `members` 指定成员。按 App 默认席位建室时同时省略 `members` 和 `seats`，传入 `prompt` 才让全体答第 1 轮，勿用 `seats=[]` 代替省略。服务按 App 开会席位及备选建会，有空位时从可用会议默认组员补齐。席位 ID 按主选 CLI 依次命名（codex、claude、claude-2…），用了备选也不变。之后用 `run_round(group_id, seats, order, prompt, manager_session_id)` 继续，重启后仍可用同一 ID，各席续接自己的原生会话。
 
 - **席位**：每席沿用原生权限和工具、各自 `cwd` 与显式 `provider_options`；席位只共享已提交条目，私密指令只给对应席位。席位参数只能在新建会议时给，可选传有序备选 `fallbacks`（每项 `provider` 与可选 `account`，最多 3 项，开会创建且未显式指定 `model` 时由服务按顺序挑第一个可用候选，实际改用备选时回执附 `seat_fallback`）。并联写代码的席位各用主管事先准备好的独立 worktree（席位不能用 `isolation` 新建）。
 - **轮次**：同组同时一轮；`run_round` 保持默认 `wait=false`，先返回 `round_id`，再按回执 `next` 收结果；不自动重试，不设每席截止时间。串联轮只占一个运行名额，但到最后一席启动前（包括等待审核时）一直占着。会议室可跨服务重启继续，运行中的进程和句柄不恢复。

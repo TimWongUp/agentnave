@@ -14,7 +14,7 @@ from typing import Any, cast
 import pytest
 from conftest import write_group_seats
 from dispatch_args import dispatch_args
-from fake_cli import CLAUDE_OVER_PRINT, write_fake_cli
+from fake_cli import CLAUDE_OVER_PRINT, CLAUDE_SESSION, write_fake_cli
 from jsonschema import Draft202012Validator
 from mcp import Client, StdioServerParameters
 from mcp.server import MCPServer
@@ -92,11 +92,15 @@ def _server_args(module: str) -> list[str]:
     ]
 
 
-def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _install_fake_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fixed_session: bool = False
+) -> None:
+    session_setup = "session = 'session-e2e'\n" if fixed_session else CLAUDE_SESSION
     script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
     script.write_text(
         "#!/usr/bin/env python3\n"
         "import json, sys, time\n"
+        f"{session_setup}"
         # Windows decodes text stdin with the locale's code page, not the UTF-8 sent.
         "prompt = sys.stdin.buffer.read().decode()\n"
         f"assert not prompt.startswith({TASK_SEPARATOR!r})\n"
@@ -121,7 +125,7 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "if prompt == 'sleep':\n"
         "    time.sleep(30)\n"
         "print(json.dumps({'type': 'result', 'result': prompt.upper(), "
-        "'session_id': 'session-e2e', 'num_turns': 1, 'is_error': False}))\n",
+        "'session_id': session, 'num_turns': 1, 'is_error': False}))\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
@@ -168,7 +172,7 @@ async def _start_and_wait(client: Client, **arguments: object) -> dict[str, obje
 async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     catalog = role_catalog()
     document = {
@@ -301,7 +305,7 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
 async def test_resume_does_not_inherit_a_declared_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     root.mkdir()
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
@@ -319,7 +323,7 @@ async def test_resume_does_not_inherit_a_declared_access(
 async def test_a_seat_does_not_turn_fast_back_on_after_the_user_turned_it_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     root.mkdir()
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
@@ -353,7 +357,7 @@ async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or
 ) -> None:
     from agentnave.db import Database
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
     model = {"model": "claude-opus-5-5"}
@@ -537,7 +541,7 @@ async def test_a_native_seat_says_its_fast_setting_cannot_apply(
 async def test_resume_keeps_the_threads_last_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
     async with Client(mcp) as client:
         await _start_and_wait(
@@ -678,7 +682,7 @@ async def test_resume_keeps_the_effort_of_a_thread_that_named_no_model(
 async def test_resume_keeps_the_effort_when_the_same_model_is_named_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     root.mkdir()
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
@@ -724,7 +728,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
     from agentnave.db import Database
     from agentnave.store import Record
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     (root).mkdir()
     write_group_seats(
@@ -820,7 +824,7 @@ async def test_start_agent_resume_unknown_ambiguous_and_foreign_history(
     from agentnave.native_sessions import boss_key
     from agentnave.store import Conversation, Record, TaskRecord
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     async with Client(mcp) as client:
         for arguments in ({}, {"cwd": str(tmp_path)}, {"provider": "claude"}):
@@ -1001,7 +1005,7 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
 ) -> None:
     from agentnave.host import Host
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     path = tmp_path / "orchestration.json"
     seat = {"provider": "claude", "model": "chosen", "effort": "high"}
@@ -1490,7 +1494,7 @@ async def test_an_expanded_cli_names_every_model_it_offers(tmp_path: Path) -> No
 async def test_mcp_starts_and_waits_for_provider_with_structured_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setattr("agentnave.mcp_runtime.WAIT_SECONDS", 0.05)
 
     async with Client(mcp) as client:
@@ -1841,7 +1845,7 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
 async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setattr("agentnave.core._FINISHED_RETENTION_SECONDS", 1.0)
     async with Client(mcp) as client:
         starts: list[dict[str, object]] = []
@@ -2610,7 +2614,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
 ) -> None:
     import json
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     path = tmp_path / "members.json"
     document: dict[str, object] = {
@@ -3068,7 +3072,7 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
 ) -> None:
     from agentnave import provider_health
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
     root = tmp_path / "data"
     root.mkdir()
@@ -3534,7 +3538,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
                                 "role": "check",
                                 "provider": "claude",
                                 "prompt": "HOLD_OPEN",
-                                "isolation": {"ref": "main"},
+                                "isolation": {},
                             }
                         ],
                         "cwd": str(subdir),
@@ -3552,6 +3556,30 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         assert "defaults_applied" not in running
         warnings_text = " ".join(cast(list[str], running["warnings"]))
         assert "Uncommitted changes" in warnings_text
+
+        # Explicit non-HEAD ref skips the redundant dirty-worktree warning.
+        clean_ref = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "check-ref",
+                                "provider": "claude",
+                                "prompt": "ok",
+                                "access": "read",
+                                "isolation": {"ref": "main"},
+                            }
+                        ],
+                        "cwd": str(subdir),
+                        "manager_session_id": "chat-ref",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        assert "Uncommitted changes" not in " ".join(cast(list[str], clean_ref.get("warnings", [])))
 
         listed_busy = _payload(
             (
@@ -4450,7 +4478,7 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
 async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     seats = [
         _own_seat("write-a", "claude", "write", effort="high"),
         _own_seat("write-b", "claude", "write", difficulty="hard"),
@@ -4905,7 +4933,7 @@ def _started_count(listed: object) -> int:
 async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     _write_own_seats(
         [
             _own_seat("write-a", "claude", "write", effort="high"),
@@ -5742,8 +5770,34 @@ async def test_start_agent_checks_everything_free_before_any_decision(
         await refused(
             {"tasks": [good, good], "seat": "a"}, "Unknown argument(s) for start_agent: seat"
         )
-        for key in ("provider", "session_id", "conversation_id", "wait", "provider_options"):
+        for key in ("provider", "conversation_id", "wait", "provider_options"):
             await refused({"tasks": [good, {**good, key: "x"}]}, key)
+        await refused(
+            {"tasks": [good, {"prompt": "resume", "session_id": "s-1", "isolation": {}}]},
+            "isolation cannot be combined with session_id",
+        )
+        await refused(
+            {"tasks": [good, {"prompt": "resume", "session_id": "s-1", "seat": "auto"}]},
+            "seat='auto' cannot be combined with session_id",
+        )
+        await refused(
+            {
+                "tasks": [
+                    {"prompt": "r1", "session_id": "dup-sess"},
+                    {"prompt": "r2", "session_id": "dup-sess"},
+                ]
+            },
+            "duplicate session_id 'dup-sess'",
+        )
+        await refused(
+            {
+                "tasks": [
+                    good,
+                    {"prompt": "resume", "session_id": "s-1", "cwd": "relative/path"},
+                ]
+            },
+            "tasks[1]: cwd must be an absolute path",
+        )
         await refused(
             {"tasks": [good, {k: v for k, v in good.items() if k != "access"}]},
             "tasks[1]: seat='auto' needs access",
@@ -6122,8 +6176,7 @@ async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the
         waited = _payload(receipt["wait"])
         updates = cast(list[dict[str, Any]], waited["updates"])
         started = [item["invocation_id"] for item in cast(list[dict[str, Any]], receipt["results"])]
-        # The fake CLI answers every task with one native session, so concurrent ends may fail;
-        # a failed end wakes the gathering early and the rest arrive with the next waits.
+        # An unexpected failed end wakes the gathering early. Collect the rest for diagnosis.
         if waited["all_finished"] is True:
             assert waited["pending_ids"] == []
             assert "next" not in receipt and "next" not in waited
@@ -6140,6 +6193,7 @@ async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the
                 pending = [handle for handle in pending if handle not in received]
         assert sorted(update["invocation_id"] for update in updates) == sorted(started)
         assert all(update["status"] != "running" for update in updates)
+        assert all(update["status"] == "succeeded" for update in updates), updates
 
         # Not every task started: the call answers at once with what started and what not.
         receipt = _payload(
@@ -6188,7 +6242,7 @@ async def test_review_seat_fallback_dispatch_and_resume(
 ) -> None:
     from agentnave import provider_health
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = tmp_path / "data"
     provider_health.record(root, "claude", "auth", "first")
     (root / "review.json").write_text(
@@ -6688,7 +6742,7 @@ async def test_a_user_freeze_stops_every_way_to_start_work_until_it_is_lifted(
 
     from agentnave import provider_health
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     root.mkdir(parents=True, exist_ok=True)
     account_dir = tmp_path / "work"
@@ -6930,7 +6984,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
 ) -> None:
     from agentnave import provider_health, seat_fallbacks
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
 
     def installed_without_grok(adapter: AdapterHooks) -> bool:
         return adapter.name != "grok"
@@ -7273,7 +7327,7 @@ async def test_decision_random_candidates_draw_by_weight_each_time_and_keep_resu
 ) -> None:
     from agentnave import seat_fallbacks
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
 
     def installed_claude(adapter: AdapterHooks) -> bool:
         return adapter.name == "claude"
@@ -8667,9 +8721,10 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         "claude",
         "import json, os, sys\n"
         'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
+        f"{CLAUDE_SESSION}"
         'if "stream-json" in sys.argv:\n'
         '    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,\n'
-        '                      "session_id": "sess-1", "result": os.environ["CLAUDE_CONFIG_DIR"]}))\n'
+        '                      "session_id": session, "result": os.environ["CLAUDE_CONFIG_DIR"]}))\n'
         "else:\n"
         '    print(os.environ["CLAUDE_CONFIG_DIR"])\n',
     )
@@ -8694,6 +8749,8 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         '    elif method == "thread/start":\n'
         '        out({"method": "thread/started", "params": {"thread": {"id": "thr-1"}}})\n'
         '        out({"id": msg["id"], "result": {"thread": {"id": "thr-1"}}})\n'
+        '    elif method == "thread/archive":\n'
+        '        out({"id": msg["id"], "result": {}})\n'
         '    elif method == "turn/start":\n'
         '        out({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})\n'
         '        out({"method": "turn/started", "params": {"threadId": "thr-1", "turn": {"id": "turn-1"}}})\n'
@@ -8875,6 +8932,9 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             },
         )
         assert not r2.is_error, r2.content
+        first_seat = cast(dict[str, Any], r1.structured_content)["wait"]["rounds"][0]["seats"][0]
+        resumed_seat = cast(dict[str, Any], r2.structured_content)["wait"]["rounds"][0]["seats"][0]
+        assert first_seat["session_id"] == resumed_seat["session_id"]
 
         # Omitting members and seats opens the App's meeting seats and runs every seat at once;
         # ids follow each configured primary CLI even when a fallback runs the seat.
@@ -8893,6 +8953,10 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         ]
         assert all(m["defaults_applied"][0] == "members (App meeting seats)" for m in app_members)
         assert cast(dict[str, Any], app_payload["wait"])["all_finished"] is True
+        [app_round] = cast(dict[str, Any], app_payload["wait"])["rounds"]
+        assert [seat["status"] for seat in app_round["seats"]] == ["succeeded", "succeeded"]
+        new_sessions = {seat["session_id"] for seat in app_round["seats"]}
+        assert len(new_sessions) == 2 and first_seat["session_id"] not in new_sessions
         assert [run["seat_id"] for run in cast(dict[str, Any], app_payload["round"])["seats"]] == [
             "grok",
             "claude",
@@ -9458,6 +9522,8 @@ for line in sys.stdin:
         send(id=request["id"], result={})
     elif method in ("thread/start", "thread/resume"):
         send(id=request["id"], result={"thread": {"id": sid}})
+    elif method == "thread/archive":
+        send(id=request["id"], result={})
     elif method == "turn/start":
         root = account_dir / "sessions/2026/01/01"
         root.mkdir(parents=True, exist_ok=True)
@@ -9782,7 +9848,7 @@ async def test_shared_picker_custom_fallback_and_removed_session(
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     from agentnave import provider_health
 
-    _install_fake_claude(tmp_path, monkeypatch)
+    _install_fake_claude(tmp_path, monkeypatch, fixed_session=True)
     root.mkdir(exist_ok=True)
     provider_health.record(root, "claude", "quota", "model-rust")
     legacy_hint = access if picker == "boss" else ("write" if access == "read" else "read")
@@ -10054,3 +10120,490 @@ async def test_start_agent_isolated_ref_review_keeps_commit_auto_releases_and_pr
         resumed_body = json.loads(str(resumed_update["output"]))
         assert resumed_body == {"head": commit_v1, "content": "x = 2", "sees_v2": True}
         assert not wt_rev.exists()
+
+
+@pytest.mark.asyncio
+async def test_start_agent_isolated_resume_cwd_correction_and_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    subdir = repo / "packages" / "app"
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+
+    async with Client(mcp) as client:
+        # Start two isolated threads: one in subdir (kept), one in repo root (another worktree).
+        first = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "iso-sub",
+                                "provider": "claude",
+                                "prompt": "work",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
+                        "cwd": str(subdir),
+                        "manager_session_id": "iso-cwd-chat",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        first_iso = _payload(first["isolation"])
+        wt_id = str(first_iso["id"])
+        wt_cwd = str(first_iso["cwd"])
+        first_sid = str(
+            cast(list[dict[str, Any]], _payload(first["wait"])["updates"])[0]["session_id"]
+        )
+
+        other = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "iso-other",
+                                "provider": "claude",
+                                "prompt": "other",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "iso-cwd-other",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        other_wt = str(_payload(other["isolation"])["path"])
+
+        # 1. Omitting per-item cwd (with top-level cwd set to main repo or unrelated) keeps wt_cwd.
+        top_only = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [{"prompt": "keep", "session_id": first_sid, "access": "write"}],
+                        "cwd": str(unrelated),
+                        "manager_session_id": "iso-cwd-chat",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        assert _payload(top_only["isolation"])["cwd"] == wt_cwd
+        assert "defaults_applied" not in top_only
+
+        # 2. Explicit per-item cwd matching main root or corresponding subdir is corrected back.
+        for passed in (str(repo), str(subdir)):
+            corrected = _payload(
+                (
+                    await client.call_tool(
+                        "start_agent",
+                        {
+                            "tasks": [
+                                {
+                                    "prompt": "fix",
+                                    "session_id": first_sid,
+                                    "cwd": passed,
+                                    "access": "write",
+                                }
+                            ],
+                            "manager_session_id": "iso-cwd-chat",
+                            "wait": True,
+                        },
+                    )
+                ).structured_content
+            )
+            assert _payload(corrected["isolation"])["cwd"] == wt_cwd
+            assert corrected["defaults_applied"] == [f"cwd (kept isolated worktree {wt_id})"]
+
+        # 3. Explicit per-item cwd pointing to unrelated dir or another worktree is refused.
+        for wrong in (str(unrelated), other_wt):
+            rejected = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "wrong",
+                            "session_id": first_sid,
+                            "cwd": wrong,
+                            "access": "write",
+                        }
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            assert rejected.is_error
+            text = "\n".join(
+                item.text for item in rejected.content if isinstance(item, TextContent)
+            )
+            assert repr(wt_cwd) in text and repr(wrong) in text and "omit cwd" in text
+
+        # 3b. Symlinked historical subdir pointing to main repo cannot bypass correction (V2).
+        if sys.platform != "win32":
+            wt_sub_path = Path(wt_cwd)
+            saved_sub = tmp_path / "saved-sub"
+            wt_sub_path.rename(saved_sub)
+            wt_sub_path.symlink_to(repo)
+            symlink_escape = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "symlink-escape",
+                            "session_id": first_sid,
+                            "cwd": str(repo),
+                            "access": "write",
+                        }
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            assert symlink_escape.is_error and "replaced by a link" in str(symlink_escape.content)
+            wt_sub_path.unlink()
+            saved_sub.rename(wt_sub_path)
+
+        # 4. After explicit release, resuming with main repo cwd is refused (never runs in main).
+        released = _payload(
+            (
+                await client.call_tool(
+                    "isolated_dirs",
+                    {
+                        "action": "release",
+                        "id": wt_id,
+                        "manager_session_id": "iso-cwd-chat",
+                    },
+                )
+            ).structured_content
+        )
+        assert released["status"] == "deleted"
+        after_release = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "after-release",
+                        "session_id": first_sid,
+                        "cwd": str(repo),
+                        "access": "write",
+                    }
+                ],
+                "manager_session_id": "iso-cwd-chat",
+            },
+        )
+        assert after_release.is_error and wt_id in str(after_release.content)
+
+        # 5. Symlink loop in batch preflight or resume path is rejected cleanly without RuntimeError (V4).
+        if sys.platform != "win32":
+            loop_a = tmp_path / "loop-a"
+            loop_b = tmp_path / "loop-b"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            batch_loop_res = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "role": "good-sibling",
+                            "provider": "claude",
+                            "prompt": "ok",
+                            "cwd": str(unrelated),
+                            "access": "read",
+                        },
+                        {
+                            "prompt": "loop-item",
+                            "session_id": first_sid,
+                            "cwd": str(loop_a),
+                            "access": "write",
+                        },
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            if batch_loop_res.is_error:
+                # Python 3.12 rejects the symlink loop cleanly at batch preflight (zero starts).
+                assert "cwd cannot be resolved" in str(batch_loop_res.content)
+            else:
+                loop_results = cast(
+                    list[dict[str, Any]], _payload(batch_loop_res.structured_content)["results"]
+                )
+                assert loop_results[0]["status"] == "running"
+                assert loop_results[1]["status"] == "not_started"
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": [loop_results[0]["invocation_id"]],
+                        "gather": True,
+                        "manager_session_id": "iso-cwd-chat",
+                    },
+                )
+
+
+@pytest.mark.asyncio
+async def test_start_agent_batch_mixes_new_and_resumed_sessions_and_blocks_double_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
+) -> None:
+    script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "prompt = sys.stdin.buffer.read().decode()\n"
+        f"prompt = prompt.split({TASK_SEPARATOR!r}, 1)[0].strip()\n"
+        "resumed = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--resume=')), None)\n"
+        "sid = resumed or f'sess-{prompt}'\n"
+        "print(json.dumps({'type':'result','result':'ok','session_id':sid,'num_turns':1,'is_error':False}))\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    if os.name == "nt":
+        (tmp_path / "claude.cmd").write_text(
+            f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n', encoding="utf-8"
+        )
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    _write_own_seats([_own_seat("a", "claude", "write"), _own_seat("b", "claude", "read")])
+    _write_decision_key()
+    (Path(os.environ["AGENTNAVE_DATA_DIR"]) / "settings.json").write_text(
+        json.dumps({"version": 1, "max_running": 4})
+    )
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+
+    async with Client(mcp) as client:
+        # Prepare a plain thread in repo and an isolated thread in repo.
+        plain = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "plain-writer",
+                                "prompt": "plain-init",
+                                "seat": "a",
+                                "access": "write",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        plain_inv = str(plain["invocation_id"])
+        plain_sid = str(
+            cast(list[dict[str, Any]], _payload(plain["wait"])["updates"])[0]["session_id"]
+        )
+
+        isolated = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "iso-writer",
+                                "prompt": "iso-init",
+                                "seat": "a",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        iso_wt_cwd = str(_payload(isolated["isolation"])["cwd"])
+        iso_sid = str(
+            cast(list[dict[str, Any]], _payload(isolated["wait"])["updates"])[0]["session_id"]
+        )
+
+        # AGN invocation handle passed as session_id in a batch is rejected upfront (zero starts).
+        handle_err = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"role": "new-one", "prompt": "ok", "access": "read", "cwd": str(other_dir)},
+                    {"prompt": "bad", "session_id": plain_inv},
+                ],
+                "manager_session_id": "batch-mix",
+            },
+        )
+        assert handle_err.is_error and "AgentNave handle" in str(handle_err.content)
+        assert decision.batches == []
+
+        # Batch mixing a new auto-picked task + isolated resume (omitting cwd/seat/provider,
+        # and explicit conversation_id=None) sends only the new task to recommend_many.
+        decision.answers = [ChoiceAnswer("custom:role a")]
+        mixed = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "new-writer",
+                                "prompt": "ok",
+                                "access": "write",
+                                "conversation_id": None,
+                            },
+                            {
+                                "prompt": "resume-iso",
+                                "session_id": iso_sid,
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        assert len(decision.batches) == 1 and len(decision.batches[0]) == 1
+        results = cast(list[dict[str, Any]], mixed["results"])
+        assert all(item["status"] == "running" for item in results), results
+        assert _payload(results[1]["isolation"])["cwd"] == iso_wt_cwd
+
+        # Same-checkout write conflict: new writer owns repo, resumed plain writer in repo is refused.
+        conflict = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "main-writer",
+                                "prompt": "ok",
+                                "seat": "a",
+                                "access": "write",
+                            },
+                            {
+                                "prompt": "resume-conflict",
+                                "session_id": plain_sid,
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                    },
+                )
+            ).structured_content
+        )
+        conflict_results = cast(list[dict[str, Any]], conflict["results"])
+        assert conflict_results[0]["status"] == "running"
+        assert conflict_results[1]["status"] == "not_started"
+        assert "Another write task already owns this checkout" in str(
+            _payload(conflict_results[1]["error"])["message"]
+        )
+        await client.call_tool(
+            "wait",
+            {
+                "ids": [conflict_results[0]["invocation_id"]],
+                "gather": True,
+                "manager_session_id": "batch-mix",
+            },
+        )
+
+        # Same-checkout write conflict also blocks a resumed thread that omits access (V1).
+        unseated = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "unseated-writer",
+                                "provider": "claude",
+                                "prompt": "unseated-init",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        unseated_sid = str(
+            cast(list[dict[str, Any]], _payload(unseated["wait"])["updates"])[0]["session_id"]
+        )
+        omitted_access_conflict = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "main-writer-2",
+                                "prompt": "ok",
+                                "seat": "a",
+                                "access": "write",
+                            },
+                            {
+                                "prompt": "resume-no-access",
+                                "session_id": unseated_sid,
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                    },
+                )
+            ).structured_content
+        )
+        omitted_results = cast(list[dict[str, Any]], omitted_access_conflict["results"])
+        assert omitted_results[0]["status"] == "running"
+        assert omitted_results[1]["status"] == "not_started"
+        assert "Another write task already owns this checkout" in str(
+            _payload(omitted_results[1]["error"])["message"]
+        )
+        await client.call_tool(
+            "wait",
+            {
+                "ids": [omitted_results[0]["invocation_id"]],
+                "gather": True,
+                "manager_session_id": "batch-mix",
+            },
+        )
+
+        # An undeclared-access new task does not trigger auto-isolation for a later new write task
+        # in a non-git directory (matches sequential calls).
+        non_git_batch = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {"role": "undeclared-new", "provider": "claude", "prompt": "ok"},
+                            {
+                                "role": "declared-write",
+                                "provider": "claude",
+                                "prompt": "ok",
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(other_dir),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        non_git_results = cast(list[dict[str, Any]], non_git_batch["results"])
+        assert all(item["status"] == "running" for item in non_git_results)
+        assert all("isolation" not in item for item in non_git_results)
