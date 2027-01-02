@@ -151,7 +151,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 也可以直接把下面这句话发给你的 AI 助手，它会照着文档装好：
 
 ```text
-按照 https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.zh.md 帮我安装 AgentNave v1.22.1
+按照 https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md 帮我安装 AgentNave v1.22.1
 ```
 
 没有桌面的 Linux 服务器，请看[无头 Linux 指引](docs/linux-headless.md)。

@@ -1282,7 +1282,16 @@
       const rendered = window.AN?.i18nCodes?.render?.(g.label_code, {}, "");
       if (rendered) return rendered;
     }
+    if (!g.host && !g.app && !g.label) return "";
     return window.AN?.i18nCodes?.stageBossLabel?.(g.host, g.app, g.label) || g.label || "";
+  };
+  const hostLabel = (host) => window.AN?.i18nCodes?.hostLabel?.(host) || (typeof host === "string" ? host : host?.label || "");
+  const bossLabels = (boss) => {
+    if (!boss || typeof boss !== "object") return [];
+    const labels = Array.isArray(boss.labels) ? boss.labels : [];
+    const keys = Array.isArray(boss.keys) ? boss.keys : Array.isArray(boss.ids) ? boss.ids : [];
+    if (!labels.length) return keys.map((id) => hostLabel({ id }));
+    return labels.map((label, i) => hostLabel({ id: keys[i] || boss.mark || "", label }));
   };
   const chatName = (g) => [g.display_title, g.title, g.project, groupLabel(g)].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
   // The title a reader sees: a workspace waiting for a new boss says so until one takes it over.
@@ -1381,5 +1390,5 @@
     return raw;
   }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { extensions, setExtensions, h, $, L, LNodes, plural, locale, formatDate, formatTime, formatDateTime, formatNumber, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { extensions, setExtensions, h, $, L, LNodes, plural, locale, formatDate, formatTime, formatDateTime, formatNumber, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, groupLabel, hostLabel, bossLabels, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }

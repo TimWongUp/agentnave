@@ -1155,7 +1155,7 @@
     const selectedCount = offBosses.filter((boss) => boss.keys.some((k) => selected.has(String(k).toLowerCase()))).length;
     const options = offBosses.map((boss) => {
       const keys = boss.keys.map((k) => String(k).toLowerCase());
-      const labels = Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys;
+      const labels = AN.bossLabels ? AN.bossLabels(boss) : (Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys);
       const labelText = labels.join(L("、", ", "));
       const checked = keys.some((k) => selected.has(k));
       const checkbox = h("input.dream-collect-check", {

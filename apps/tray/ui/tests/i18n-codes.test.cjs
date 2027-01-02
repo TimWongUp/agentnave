@@ -189,3 +189,34 @@ test("AN.post renders structured HTTP error codes in English without CJK", async
     },
   );
 });
+
+test("AN.groupLabel, AN.hostLabel, AN.bossLabels, blocker internal sources, and dream generic failures work cleanly in English", () => {
+  const enPage = makePage("en-US");
+  const { groupLabel, hostLabel, bossLabels, i18nCodes } = enPage.context.AN;
+
+  // Desktop labels localize cleanly without englishLabels().
+  assert.equal(hostLabel({ id: "workbuddy", label: "WorkBuddy 桌面" }), "WorkBuddy Desktop");
+  assert.equal(hostLabel({ id: "claude-desktop", label: "Claude 桌面" }), "Claude Desktop");
+  assert.equal(groupLabel({ host: "claude", app: "claude-desktop", label: "Claude 桌面" }), "Claude Desktop");
+  assert.equal(groupLabel({ host: "codex", app: "codex-desktop", label: "Codex 桌面" }), "Codex Desktop");
+  assert.equal(groupLabel({ host: null, app: null, label: "未知主管" }), "Unknown supervisor");
+  assert.deepEqual(
+    [...bossLabels({ keys: ["workbuddy", "claude-desktop"], labels: ["WorkBuddy 桌面", "Claude 桌面"] })],
+    ["WorkBuddy Desktop", "Claude Desktop"],
+  );
+
+  // Internal sources like tray-private-service are not prefixed onto blocker summaries.
+  const b = i18nCodes.updateBlocker({ kind: "running_invocation", count: 1, source: "tray-private-service" });
+  assert.equal(b.summary, "1 background task is still running");
+  assert.doesNotMatch(b.summary, /tray-private-service/);
+
+  // Generic dream failure/conflict does not mask specific summary text.
+  assert.equal(
+    i18nCodes.dreamItemDetail({ bot: null, status: "failed", status_code: "failed", reason_code: "batch_failed", summary: "specific err" }),
+    null,
+  );
+  assert.equal(
+    i18nCodes.dreamItemDetail({ bot: "b1", status: "conflict", status_code: "conflict", summary: "specific conflict" }),
+    null,
+  );
+});

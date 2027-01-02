@@ -366,11 +366,12 @@ function scopeHead(c, ctx, shown) {
       };
     }
   }
+  const bossLabel = AN.groupLabel ? AN.groupLabel(c) : c.label;
   return {
-    key: `all|${c.host}|${c.label}`,
-    ico: () => hostTile(c.app || c.host, c.label),
+    key: `all|${c.host}|${bossLabel}`,
+    ico: () => hostTile(c.app || c.host, bossLabel),
     title: L("主管", "Supervisor"),
-    sub: L(`${c.label} · 全部消息 ${real} 条`, `${c.label} · ${real} messages`),
+    sub: L(`${bossLabel} · 全部消息 ${real} 条`, `${bossLabel} · ${real} messages`),
   };
 }
 // Like threads in an office chat: each reply sits under the task or agenda item it answers, so

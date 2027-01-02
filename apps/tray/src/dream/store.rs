@@ -39,6 +39,47 @@ const AUDIT_RUN_KEYS: [&str; 18] = [
     "undone_at",
 ];
 
+const AUDIT_STAT_KEYS: [&str; 14] = [
+    "sources",
+    "applied",
+    "memory_applied",
+    "lesson_applied",
+    "added",
+    "removed",
+    "splits",
+    "unapplied",
+    "adoptable",
+    "deferred",
+    "unsliceable",
+    "promoted",
+    "replaced",
+    "retracted",
+];
+
+fn sanitize_audit_code(val: &Value) -> Option<Value> {
+    let text = val.as_str()?.trim();
+    if text.is_empty()
+        || text.len() > 64
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(json!(text))
+}
+
+fn sanitize_audit_stats(val: &Value) -> Option<Value> {
+    let map = val.as_object()?;
+    let mut out = serde_json::Map::new();
+    for key in AUDIT_STAT_KEYS {
+        if let Some(n) = map.get(key).and_then(Value::as_u64) {
+            out.insert(key.to_owned(), json!(n));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
 static RUNS_LOCK: Mutex<()> = Mutex::new(());
 
 fn runs_lock() -> MutexGuard<'static, ()> {
@@ -694,7 +735,21 @@ pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64, kinds: super::Kinds) 
         let mut projected = serde_json::Map::new();
         for key in AUDIT_RUN_KEYS {
             if let Some(val) = raw.get(key) {
-                projected.insert(key.to_owned(), val.clone());
+                match key {
+                    "status_code" | "reason_code" => {
+                        if let Some(clean) = sanitize_audit_code(val) {
+                            projected.insert(key.to_owned(), clean);
+                        }
+                    }
+                    "stats" => {
+                        if let Some(clean) = sanitize_audit_stats(val) {
+                            projected.insert(key.to_owned(), clean);
+                        }
+                    }
+                    _ => {
+                        projected.insert(key.to_owned(), val.clone());
+                    }
+                }
             }
         }
         records.push((at, run_id, Value::Object(projected)));

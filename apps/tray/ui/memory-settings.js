@@ -409,7 +409,7 @@
       ];
     }
     const chips = bosses.map((boss, index) => {
-      const labels = Array.isArray(boss.labels) ? boss.labels : [];
+      const labels = AN.bossLabels ? AN.bossLabels(boss) : (Array.isArray(boss.labels) ? boss.labels : []);
       const keys = Array.isArray(boss.keys) ? boss.keys : [];
       const labelText = labels.join(L("、", ", "));
       const tile = AN.hostTile ? AN.hostTile(boss.mark, labels[0] || "") : null;

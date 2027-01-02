@@ -11,9 +11,10 @@
     const n = Number(v);
     return Number.isFinite(n) ? n : fallback;
   };
+  const INTERNAL_SOURCES = new Set(["tray", "data-root", "tray-preflight", "tray-private-service", "tray-dream"]);
   const withSource = (source, text) => {
     const s = str(source);
-    if (!s || s === "tray" || s === "data-root" || s === "tray-preflight") return text;
+    if (!s || INTERNAL_SOURCES.has(s)) return text;
     return L(`${s}：${text}`, `${s}: ${text}`);
   };
 
@@ -472,14 +473,24 @@
         action: L(`请先在 ${host} 完成答复、收取或取消后再重试更新`, `Finish answering, collecting, or cancelling work in ${host}, then retry`),
       };
     },
-    preflight_error: () => ({
-      summary: L("更新前状态核验异常", "Update preflight check failed"),
-      action: L("请确认所有任务、房间与终端已收尾后重试更新", "Make sure all tasks, meetings, and terminals are wrapped up, then retry"),
-    }),
-    bots_migration: () => ({
-      summary: L("专业员工目录迁移尚未核验完成", "Specialist directory migration has not been verified yet"),
-      action: L("请重启托盘完成核验后再更新", "Restart the tray to finish verification before updating"),
-    }),
+    preflight_error: (_count, _source, item) => {
+      const raw = str(item?.summary);
+      return {
+        summary: raw && !document.documentElement.lang.startsWith("en")
+          ? raw
+          : L("更新前状态核验异常", "Update preflight check failed"),
+        action: L("请确认所有任务、房间与终端已收尾后重试更新", "Make sure all tasks, meetings, and terminals are wrapped up, then retry"),
+      };
+    },
+    bots_migration: (_count, _source, item) => {
+      const raw = str(item?.summary);
+      return {
+        summary: raw && !document.documentElement.lang.startsWith("en")
+          ? raw
+          : L("专业员工目录迁移尚未核验完成", "Specialist directory migration has not been verified yet"),
+        action: L("请重启托盘完成核验后再更新", "Restart the tray to finish verification before updating"),
+      };
+    },
     terminal_running: (count) => ({
       summary: plural(count, `有 ${count} 个嵌入式终端仍在运行`, "1 embedded terminal is still running", `${count} embedded terminals are still running`),
       action: L("请先关闭运行中的终端后再重试更新", "Close running terminals and retry the update"),
@@ -500,10 +511,19 @@
       summary: L("专业员工正在导入记忆", "A specialist is importing memory"),
       action: L("请等待记忆导入完成，或取消导入任务", "Wait for the memory import to finish, or cancel it"),
     }),
-    tray_service_unverified: () => ({
-      summary: L("托盘本地私有服务通道状态尚未确认", "The tray private service channel state could not be verified"),
-      action: L("请稍候确认本机服务正常且无未结任务后再重试", "Make sure the local service is ready with no unsettled tasks, then retry"),
-    }),
+    tray_service_unverified: (_count, _source, item) => {
+      const rawSummary = str(item?.summary);
+      const rawAction = str(item?.action);
+      const isZh = !document.documentElement.lang.startsWith("en");
+      return {
+        summary: isZh && rawSummary
+          ? rawSummary
+          : L("托盘本地私有服务通道状态尚未确认", "The tray private service channel state could not be verified"),
+        action: isZh && rawAction
+          ? rawAction
+          : L("请先确认本机 AgentNave 服务已安装且无未结任务后再重试", "Make sure the local AgentNave service is installed and has no unsettled tasks, then retry"),
+      };
+    },
     tray_service_probing: () => ({
       summary: L("正在探测本机 AgentNave 服务的协议能力", "Probing local AgentNave service capabilities"),
       action: L("请等待当前探测完成后再重试", "Wait for the current probe to finish, then retry"),
@@ -526,7 +546,7 @@
     const renderer = BLOCKER_RENDERERS[kind];
     if (renderer) {
       const count = Math.max(1, num(item.count, 1));
-      const rendered = renderer(count, item.source);
+      const rendered = renderer(count, item.source, item);
       return {
         summary: rendered.summary || str(item.summary),
         action: rendered.action || str(item.action),
@@ -559,7 +579,7 @@
     if (app === "claude-desktop") return L("Claude 桌面", "Claude Desktop");
     if (app === "codex-desktop") return L("Codex 桌面", "Codex Desktop");
     if (app === "antigravity-desktop") return L("Antigravity 桌面", "Antigravity Desktop");
-    if (!host) return CODES["stage.unknown_supervisor"]();
+    if (host === null || (!host && !str(fallback))) return CODES["stage.unknown_supervisor"]();
     return str(fallback) || CODES["stage.unknown_supervisor"]();
   }
 
@@ -609,11 +629,16 @@
       }
     }
     const reasonCode = str(item.reason_code);
-    if (reasonCode && CODES[`dream.reason.${reasonCode}`]) {
+    // Preserve specific failure/conflict summary text when only a generic code is set.
+    if (reasonCode && reasonCode !== "batch_failed" && CODES[`dream.reason.${reasonCode}`]) {
       return CODES[`dream.reason.${reasonCode}`](item.params || {});
     }
     const statusCode = str(item.status_code);
-    if (statusCode && CODES[`dream.status.${statusCode}`]) {
+    if (
+      statusCode
+      && !["failed", "conflict"].includes(statusCode)
+      && CODES[`dream.status.${statusCode}`]
+    ) {
       return CODES[`dream.status.${statusCode}`](item.params || {});
     }
     return null;

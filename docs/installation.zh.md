@@ -140,11 +140,13 @@ Provider CLI 需按各自官方文档单独安装与登录。macOS 和 Linux 上
 
 托盘顶部导航的「应用」分区同时管理宿主接入与状态检测，统一使用 `agentnave-mcp`。配置根目录自动检测（依次取用户覆盖 `user`、GUI 环境变量 `env`、登录 shell 探测 `shell`、默认值 `default`），以前手动指定过的可点「恢复自动」。
 
-一份 MCP 配置只占一张接入卡；CLI 与桌面端共用文件时列在同一张卡里，配置目录不同才分卡。更新后宿主卡片只在需要操作时提示「待重开」或「需要重新加载」，没有提示则无需重启宿主。Skill 更新不提示重开，AI 使用时会直接读取最新文件。
+一份 MCP 配置只占一张接入卡；CLI 与桌面端共用文件时列在同一张卡里，配置目录不同才分卡。更新后宿主卡片只在需要操作时提示「待重开」或「需要重新加载」，没有提示则无需重启宿主。App 每次启动都会把本机服务对齐到配套版本并装进独立槽位，连接仍在用旧版本时卡片立即提示重连（**注意：重连会结束该连接上正在运行的任务**），必要时才完整退出并重开宿主。Skill 更新不提示重开，AI 使用时会直接读取最新文件。
 
 登录 shell 探测使用固定白名单脚本（空 stdin、3 秒超时），只解析变量名与绝对路径（含代理与 `uv` 镜像变量），绝不执行用户脚本。App 内置同版本预构建 wheel，安装或升级本机服务直接从本地 wheel 安装，在已有旧版服务且联网解析失败时自动尝试 `--offline`。
 
-十一个宿主全部由 App 定点编辑文件，不调用宿主 CLI 写配置，写前备份至 App 数据目录 `backups/`（配置文件与 Skill 文件分开各保留最近 30 份）。MCP 配置路径祖先（家目录除外）或目标为符号链接时拒绝写入并报 `symlink_path`；Skill 目录经过符号链接时显示「无法安装」且不写入。
+十一个宿主全部由 App 定点编辑文件，不调用宿主 CLI 写配置。写入前会记录字节哈希并在内存编辑、暂存，替换前重读比对，若文件被外部修改则基于最新内容重做（最多三次，仍冲突报 `conflict`）；替换前备份至 App 数据目录 `backups/`（配置文件与 Skill 文件分开各保留最近 30 份）；写后重新解析校验其他语义不变，仅当文件字节仍等于本次写入结果才回滚，否则保留外部新内容并报 `conflict`。MCP 配置路径祖先（家目录除外）或目标为符号链接时拒绝写入并报 `symlink_path`；Skill 目录经过符号链接时显示「无法安装」且不写入。
+
+DeepSeek Harness 的家目录级补丁层（`${DSH_HOME:-~/.dsh}/cordis.patch.yml`）对桌面 App 与 `dsh` 各 profile 都生效，且 `dsh` 会热重载该文件；文件须为顶格书写的块式 YAML 列表（移除最后一项时保留 `[]`，空文件会导致 `dsh` 启动失败）。若 `agentnave` 行与其他条目合在同一个 `insert`、`id: agentnave` 的 `name` 不是 `@deepseek-ai/dsh-mcp-client`，或文件带缩进、BOM、`---` 或写成 `[{...}]` 流式列表，App 会交回手动处理；Hermes 的流式 MCP 映射、锚点/别名或 YAML 指令同样拒绝自动写入并提示手动处理。
 
 | 宿主 ID | App 写入格式 | 默认 MCP 配置 | Skill 根目录 | 已实测 |
 | --- | --- | --- | --- | --- |
@@ -221,7 +223,28 @@ WorkBuddy 桌面会停用配置改动后的 MCP 条目，接入或接管后须�
 | Pi | `${PI_CODING_AGENT_DIR:-~/.pi/agent}/skills` |
 | DeepSeek Harness | `${DSH_HOME:-~/.dsh}/skills` |
 
-手动安装脚本示例与完整检查步骤见 [英文安装指南第 4 节](installation.md#4-install-the-matching-skill)。
+手动安装时先设置 `AGENTNAVE_RELEASE`（与运行时同标签）和 `AGENTNAVE_SKILLS_DIR`（宿主用户级 Skill 绝对路径），优先直接从已装 `agentnave` wheel 中复制（若不可用则浅克隆对应标签）：
+
+```bash
+: "${AGENTNAVE_RELEASE:?请先设置与运行时一致的发布标签}"
+: "${AGENTNAVE_SKILLS_DIR:?请先设置宿主 Skill 绝对目录}"
+AGENTNAVE_MAIN_SKILL="${AGENTNAVE_MAIN_SKILL:-agn-manager}" # 仅会议模式设为 agn-meeting
+AGENTNAVE_BUNDLED="$("$(uv tool dir)/agentnave/bin/python" -c \
+  'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent)' 2>/dev/null || true)"
+if test -n "$AGENTNAVE_BUNDLED" && test -f "$AGENTNAVE_BUNDLED/skills/$AGENTNAVE_MAIN_SKILL/SKILL.md"; then
+  AGENTNAVE_SOURCE="$AGENTNAVE_BUNDLED"
+else
+  AGENTNAVE_SOURCE="$(mktemp -d)"
+  git clone --depth 1 --branch "$AGENTNAVE_RELEASE" \
+    https://github.com/TimWongUp/agentnave.git "$AGENTNAVE_SOURCE"
+fi
+mkdir -p "$AGENTNAVE_SKILLS_DIR"
+for skill in "$AGENTNAVE_MAIN_SKILL" agn-swarm agn-handoff; do
+  test -f "$AGENTNAVE_SOURCE/skills/$skill/SKILL.md" && cp -R "$AGENTNAVE_SOURCE/skills/$skill" "$AGENTNAVE_SKILLS_DIR/"
+done
+```
+
+覆盖前请先备份并移出旧版 `agentnave-*` 目录或互斥主 Skill（`agn-manager` 与 `agn-meeting` 不可共存）；带冲突检查的完整脚本见 [英文安装指南第 4 节](installation.md#4-install-the-matching-skill)。
 
 ## 5. 验证 MCP 与 Skill 发现
 
@@ -237,7 +260,16 @@ WorkBuddy 桌面会停用配置改动后的 MCP 条目，接入或接管后须�
 
 ## 无 App 时的配置
 
-在 Linux 无头环境或不使用桌面 App 时，可在数据根（`~/.agentnave/` 或 `AGENTNAVE_DATA_DIR`）手动编写 `accounts.json` 与 `settings.json`（详细字段见 [linux-headless.md](linux-headless.md) 与 [英文版说明](installation.md#settings-without-the-app)）。已安装桌面 App 时请直接在 App 中修改，不要手改 `settings.json`。
+在 Linux 无头环境或不使用桌面 App 时，服务默认按各 CLI 原生模型/档位与 `full` 权限运行（全局并发上限 12、单账号并发上限 6，不自动清理历史），可在数据根（`~/.agentnave/` 或 `AGENTNAVE_DATA_DIR`）手动编写：
+
+- `accounts.json`（`"version": 1`，`"accounts": [...]`）：登记 Claude 命名账号或 `claude`/`codex`/`antigravity` 独立运行环境（`"kind": "clean", "managed": true`，可用 `"shares"` 指向共用额度的账号 ID；目录位于 `~/.agentnave-accounts/<provider>/<id>` 并单独登录）。
+- `settings.json`：调整运行并发与历史保留天数（`max_running` 为 `1..32`，`history_retention_days` 为 `30`/`90`/`180`，可选 `account_concurrency` 设为 `1..10` 或 `null`；清理会不可逆删除超期工作区）：
+
+```json
+{"version": 1, "max_running": 12, "history_retention_days": 90}
+```
+
+已安装桌面 App 时请直接在 App 中修改，不要手改 `settings.json`。更多无头配置（`seats.json`、`members.json`、`orchestration.json` 等）见 [linux-headless.md](linux-headless.md)。
 
 ## 升级、修复与回滚
 
@@ -257,8 +289,8 @@ v1.22.1 调整了工位文件、移除独立打分设置页并新增 `agentnave-
 
 ### 升级到 v1.21.0 / v1.20.3 / v1.20.1 / v1.19.1
 
-- **从 v1.19.0 或更早版本升级**：**不要直接跳到最新版！** 请先在发布页下载并安装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，答复全部审批与提问、收取未读结果、结束或取消房间回合与子任务、清空排队消息并关闭嵌入式终端后，再升级到最新版。跳过 v1.19.1 或强退可能中断任务并丢失未保存输出。
-- **v1.21.0**：将工位合并到 `seats.json`、决策模型移至 `decision-model.json`，且首次新做梦会将 `dreams/general-state.json` 从 v1 升至 v2（旧版无法再读取）。详见 [v1.21.0 更新说明](releases/v1.21.0.md)。
+- **从 v1.19.0 或更早版本升级**：**不要直接跳到最新版！** 请先在发布页下载并安装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，答复全部审批与提问、收取未读结果、结束或取消房间回合与子任务、清空排队消息并关闭嵌入式终端后，再升级到最新版。跳过 v1.19.1 或强退可能中断任务并丢失未保存输出。**注意**：v1.19.1 的更新前状态核验仅覆盖托盘内更新及当前数据根下受管进程与连接，**不覆盖手动安装、其他 `AGENTNAVE_DATA_DIR`、未受管外部进程、跳过过渡版本或强制退出**。
+- **v1.21.0**：将工位合并到 `seats.json`、决策模型移至 `decision-model.json`；**首次启动后 AgentNave 工位表会清空，需要重新配置工位模型**（T3 Code 工位表保留）；且首次新做梦会将 `dreams/general-state.json` 从 v1 升至 v2（旧版无法再读取）。详见 [v1.21.0 更新说明](releases/v1.21.0.md)。
 - **v1.20.3**：退役 Antigravity 的 `agent` 参数。详见 [v1.20.3 更新说明](releases/v1.20.3.md)。
 - **v1.20.1**：移除托盘聊天终端与总管；在托盘保存专业员工或迁移目录会将 `bots.json` 升至 v3（v1.19.1 及更早版本不可读）。详见 [v1.20.1 更新说明](releases/v1.20.1.md)。
 - **v1.19.1 / v1.19.0**：引入更新前状态核验与 `start_agent(tasks=[...])` 统一派发；更早版本请按序参考 [v1.19.0](releases/v1.19.0.md)、[v1.18.0](releases/v1.18.0.md) 等历史升级说明。

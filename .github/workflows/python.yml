@@ -116,22 +116,29 @@ jobs:
               markers = list(re.finditer(r"^<!--\s*lang:(zh|en)\s*-->\s*$", raw, flags=re.M))
               sections: dict[str, str] = {}
               for idx, match in enumerate(markers):
+                  lang = match.group(1)
+                  if lang in sections:
+                      raise SystemExit(
+                          f"Release notes must not contain duplicate '<!-- lang:{lang} -->' markers: {notes}"
+                      )
                   start = match.end()
                   end = markers[idx + 1].start() if idx + 1 < len(markers) else len(raw)
-                  sections[match.group(1)] = raw[start:end].strip()
+                  sections[lang] = raw[start:end].strip()
               if "zh" not in sections or "en" not in sections:
                   raise SystemExit(
                       f"Release notes must contain both '<!-- lang:zh -->' and '<!-- lang:en -->' sections: {notes}"
                   )
+              def visible_text(chunk: str) -> str:
+                  return re.sub(r"<!--[\s\S]*?-->", "", chunk).strip()
               zh_body = re.sub(r"\A# .*\n", "", sections["zh"])
               zh_parts = re.split(r"^## 升级\s*$", zh_body, maxsplit=1, flags=re.M)
-              if len(zh_parts) < 2 or not zh_parts[0].strip():
+              if len(zh_parts) < 2 or not visible_text(zh_parts[0]):
                   raise SystemExit(
                       f"Chinese release notes need a '## 升级' separator and visible content before it: {notes}"
                   )
               en_body = re.sub(r"\A# .*\n", "", sections["en"])
               en_parts = re.split(r"^## Upgrade\s*$", en_body, maxsplit=1, flags=re.M)
-              if len(en_parts) < 2 or not en_parts[0].strip():
+              if len(en_parts) < 2 or not visible_text(en_parts[0]):
                   raise SystemExit(
                       f"English release notes need a '## Upgrade' separator and visible content before it: {notes}"
                   )
@@ -428,26 +435,31 @@ jobs:
           def key(path):
               return tuple(int(part) for part in path.stem.removeprefix("v").split("."))
 
-          def parse_release_notes(raw):
+          def parse_release_notes(raw, path):
+              def visible_text(chunk):
+                  return re.sub(r"<!--[\s\S]*?-->", "", chunk).strip()
               markers = list(re.finditer(r"^<!--\s*lang:(zh|en)\s*-->\s*$", raw, flags=re.M))
               if not markers:
                   text = re.sub(r"\A# .*\n", "", raw.strip())
-                  zh = re.split(r"^## 升级\s*$", text, flags=re.M)[0].strip()
-                  return zh, {"zh": zh}
+                  zh = visible_text(re.split(r"^## 升级\s*$", text, flags=re.M)[0])
+                  return zh, ({"zh": zh} if zh else {})
               sections = {}
               for idx, match in enumerate(markers):
+                  lang = match.group(1)
+                  if lang in sections:
+                      raise SystemExit(f"Duplicate '<!-- lang:{lang} -->' marker in {path}")
                   start = match.end()
                   end = markers[idx + 1].start() if idx + 1 < len(markers) else len(raw)
-                  sections[match.group(1)] = raw[start:end].strip()
+                  sections[lang] = raw[start:end].strip()
               i18n = {}
               if "zh" in sections:
                   zh_body = re.sub(r"\A# .*\n", "", sections["zh"])
-                  zh = re.split(r"^## 升级\s*$", zh_body, flags=re.M)[0].strip()
+                  zh = visible_text(re.split(r"^## 升级\s*$", zh_body, flags=re.M)[0])
                   if zh:
                       i18n["zh"] = zh
               if "en" in sections:
                   en_body = re.sub(r"\A# .*\n", "", sections["en"])
-                  en = re.split(r"^## Upgrade\s*$", en_body, flags=re.M)[0].strip()
+                  en = visible_text(re.split(r"^## Upgrade\s*$", en_body, flags=re.M)[0])
                   if en:
                       i18n["en"] = en
               fallback = i18n.get("zh") or i18n.get("en") or ""
@@ -456,7 +468,7 @@ jobs:
           notes = []
           releases = [p for p in Path("docs/releases").glob("v*.md") if re.fullmatch(r"v\d+\.\d+\.\d+", p.stem)]
           for path in sorted(releases, key=key, reverse=True)[:10]:
-              text, notes_i18n = parse_release_notes(path.read_text(encoding="utf-8"))
+              text, notes_i18n = parse_release_notes(path.read_text(encoding="utf-8"), path)
               item = {"version": path.stem.removeprefix("v"), "notes": text}
               if notes_i18n:
                   item["notes_i18n"] = notes_i18n

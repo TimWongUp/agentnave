@@ -400,8 +400,13 @@ fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
             options["code"] = settings["code"].clone();
             // A failed summary stops the speech: speaking the opening instead would be a
             // different message from the one the user asked to hear.
-            summary::summarize(root, &full_text, &options, summary_key)
-                .map_err(|error| format!("摘要失败：{error}"))?
+            summary::summarize(root, &full_text, &options, summary_key).map_err(|error| {
+                if parse_coded_err(&error).is_some() {
+                    error
+                } else {
+                    coded_err("voice.summary_failed", format!("Summary failed: {error}"))
+                }
+            })?
         }
         None => text,
     };

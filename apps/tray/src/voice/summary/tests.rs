@@ -619,7 +619,10 @@ fn boss_and_member_prompts_only_change_summary_speech_style() {
             payload["voice"] = json!(voice);
         }
         let failed = error(speak(directory.path(), &payload));
-        assert!(failed.contains("摘要失败") && failed.contains("500"));
+        assert!(
+            failed.starts_with("@voice.service_unavailable|status=500@"),
+            "{failed}"
+        );
     }
     let requests = server.finish();
     // Both speakers' summaries are one conversation, so the endpoint can reuse its prompt cache.
@@ -721,7 +724,13 @@ fn every_message_is_summarized_and_a_failed_summary_stops_with_error() {
     assert_eq!(failed.status, 400);
     let body: Value = serde_json::from_slice(&failed.body).unwrap();
     let message = body["error"].as_str().unwrap();
-    assert!(message.contains("摘要失败") && message.contains("500"));
+    assert_eq!(body["code"], "voice.service_unavailable");
+    assert_eq!(body["params"]["status"], "500");
+    assert!(message.contains("500"), "{message}");
+    assert!(
+        !message.contains("@voice."),
+        "internal code leaked: {message}"
+    );
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].path.ends_with("/models"));

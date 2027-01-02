@@ -594,7 +594,7 @@ function renderDirectory(c, ctx) {
     el.drIco.replaceChildren(hostTile(c.app || c.host, c.label));
   }
   setText(el.drTitle, AN.L("全部消息", "All messages"));
-  setText(el.drSub, c.label);
+  setText(el.drSub, AN.groupLabel ? AN.groupLabel(c) : c.label);
   for (const node of [el.drTitle, el.drSub]) setAttr(node, "title", null);
   el.drAll.hidden = true;
   el.drBack.hidden = true;
