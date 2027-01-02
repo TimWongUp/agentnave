@@ -159,7 +159,7 @@ function teamPlan(ctx, lead) {
     else {
       const entry = { m };
       list.push(entry);
-      if (!isSender(m) && ["reply", "notice", "typing"].includes(m.kind)) topicAt(inv).under = entry;
+      if (!isSender(m) && (["reply", "notice", "typing"].includes(m.kind) || isAsking(m))) topicAt(inv).under = entry;
     }
   }
   function handIn(topic, m, e, id, fresh) {
@@ -175,7 +175,8 @@ function teamPlan(ctx, lead) {
     // Until the lead's turn on it is over the question stands; then it is something the member once said.
     const ask = (approval) => add(fresh ? { kind: "approval", text: "", approval: { ...approval, status: "pending", invocation_id: e.invocation_id } } : { asked: true, text: reportText(e) });
     if (e.event === "child_prompt") {
-      if (!there.some((one) => one.kind === "approval" && (!one.approval?.prompt_id || !e.prompt_id || one.approval.prompt_id === e.prompt_id))) ask({ kind: e.kind, tool_name: e.tool_name, tool_input: e.tool_input, questions: e.questions });
+      const hasApproval = (items) => items.some((one) => one.kind === "approval" && (!one.approval?.prompt_id || !e.prompt_id || one.approval.prompt_id === e.prompt_id));
+      if (!hasApproval(there) && !hasApproval(shown.filter((one) => owner.get(one.id) && mine(one)))) ask({ kind: e.kind, tool_name: e.tool_name, tool_input: e.tool_input, questions: e.questions });
       return;
     }
     if (e.event === "child_ask") return ask({ kind: "question", questions: [e.question, e.context].filter(Boolean).map((question) => ({ question: typeof question === "string" ? question : JSON.stringify(question) })) });
@@ -186,6 +187,29 @@ function teamPlan(ctx, lead) {
     const last = results.at(-1).id;
     if (more.length) asides.set(last, [asides.get(last), ...more].filter(Boolean).join("\n\n"));
   }
+  // A relayed pending ask from a lead's report arrives before the member's typing bubble in `shown`;
+  // place it after that invocation's typing bubble to match the server's timeline order.
+  const placeRelayedAsks = (messages) => {
+    const live = new Set(messages.filter((one) => one.kind === "typing").map((one) => callOf(one)?.invocation_id).filter(Boolean));
+    if (!live.size || !messages.some((one) => one.relayed && isAsking(one) && live.has(callOf(one)?.invocation_id))) return;
+    const attached = new Map(), kept = [];
+    for (const one of messages) {
+      const inv = isAsking(one) && callOf(one)?.invocation_id;
+      if (inv && live.has(inv)) (attached.get(inv) || attached.set(inv, []).get(inv)).push(one);
+      else kept.push(one);
+    }
+    messages.length = 0;
+    for (const one of kept) {
+      messages.push(one);
+      const inv = one.kind === "typing" && callOf(one)?.invocation_id;
+      if (inv && attached.has(inv)) {
+        messages.push(...attached.get(inv).sort((a, b) => (AN.at(a.time) || 0) - (AN.at(b.time) || 0)));
+        attached.delete(inv);
+      }
+    }
+  };
+  for (const list of said.values()) placeRelayedAsks(list);
+  for (const topic of topics) for (const who of topic.members.values()) placeRelayedAsks(who.messages);
   for (const topic of topics) {
     topic.live = ["running", "pending"].includes(ctx.delegations.get(topic.inv)?.status);
     // Whom the last report still waited for, and who has no message in the list to tell how it went.

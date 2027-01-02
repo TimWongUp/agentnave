@@ -186,8 +186,6 @@ impl Group {
         members.into_iter().map(|m| m.value.clone()).collect()
     }
     pub(super) fn timeline(&self, focus: Option<&str>, complete: bool) -> Vec<Value> {
-        let mut messages: Vec<_> = self.messages.iter().collect();
-        messages.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
         let mut typing: Vec<_> = self.typing.values().map(|(_, message)| message).collect();
         typing.sort_by_key(|m| {
             (
@@ -195,7 +193,28 @@ impl Group {
                 text(m, "id"),
             )
         });
-        messages.extend(typing);
+        let typing_keys: BTreeSet<_> = typing.iter().filter_map(|m| typing_anchor(m)).collect();
+        let mut messages = Vec::with_capacity(self.messages.len() + typing.len());
+        let mut attached: BTreeMap<TypingAnchor<'_>, Vec<&Value>> = BTreeMap::new();
+        for message in &self.messages {
+            if is_pending_approval(message)
+                && let Some(anchor) = typing_anchor(message)
+                && typing_keys.contains(&anchor)
+            {
+                attached.entry(anchor).or_default().push(message);
+            } else {
+                messages.push(message);
+            }
+        }
+        messages.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
+        for bubble in typing {
+            let anchor = typing_anchor(bubble);
+            messages.push(bubble);
+            if let Some(mut pending) = anchor.and_then(|key| attached.remove(&key)) {
+                pending.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
+                messages.extend(pending);
+            }
+        }
         let skip = messages.len().saturating_sub(300);
         messages
             .into_iter()
@@ -884,6 +903,49 @@ impl Group {
         } else {
             None
         }
+    }
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+enum TypingAnchor<'a> {
+    Room(&'a str, &'a str, Option<u64>),
+    Task(&'a str, &'a str, &'a str),
+}
+
+fn is_pending_approval(message: &Value) -> bool {
+    message["kind"] == "approval" && message["approval"]["status"] == "pending"
+}
+
+fn typing_anchor(message: &Value) -> Option<TypingAnchor<'_>> {
+    let conversation = text(message, "conversation");
+    if conversation.is_empty() {
+        return None;
+    }
+    if message["thread"]["kind"] == "room" {
+        let focus = text(message, "focus");
+        let seat = if focus.is_empty() {
+            text(message, "desk")
+        } else {
+            focus
+        };
+        if seat.is_empty() {
+            return None;
+        }
+        Some(TypingAnchor::Room(
+            conversation,
+            seat,
+            message["round"].as_u64(),
+        ))
+    } else {
+        let reply_to = text(message, "reply_to");
+        if reply_to.is_empty() {
+            return None;
+        }
+        Some(TypingAnchor::Task(
+            conversation,
+            text(message, "desk"),
+            reply_to,
+        ))
     }
 }
 
