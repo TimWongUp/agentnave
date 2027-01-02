@@ -270,7 +270,7 @@ function drawSystem() {
   const kind = service?.state === "failed" ? "service" : update?.state === "failed" ? "update"
     : serviceRetry.count && ["upgrading", "installing"].includes(service?.state) ? "upgrading" : offline ? "offline" : "";
   const command = kind === "service" && serviceRetry.again && service.error === serviceRetry.error;
-  const key = JSON.stringify([stop, kind, command, service?.error, update?.error]);
+  const key = JSON.stringify([root.lang, stop, kind, command, service?.error, update?.error]);
   if (key === systemKey) return;
   systemKey = key;
   const out = [];
@@ -419,7 +419,19 @@ addEventListener("agentnave:visibility", () => {
 });
 // A model-name choice changes the names shown; draw them again now.
 addEventListener("agentnave:model-names", draw);
+addEventListener("agentnave:preferences", ({ detail }) => {
+  if (!detail) return;
+  if (typeof detail.language === "string") root.dataset.lang = detail.language;
+  const next = detail.resolved_language === "en" || detail.resolved_language === "zh-CN"
+    ? detail.resolved_language
+    : detail.language === "en" ? "en"
+      : detail.language === "zh" ? "zh-CN"
+        : null;
+  if (next) AN.setLanguage?.(next);
+});
 addEventListener("agentnave:language", () => {
+  delete $("none").dataset.kind;
+  hideTip();
   setAttr(document.querySelector(".gear"), "data-tip", L("设置", "Settings"));
   draw();
 });

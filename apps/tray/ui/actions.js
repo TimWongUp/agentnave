@@ -249,12 +249,18 @@ const Actions = {};
       });
       return;
     }
-    const convs = plural(free.length, `${free.length} 个会话`, `${free.length} conversation`, `${free.length} conversations`);
-    const emptyAgents = plural(emptyIds.length, `${emptyIds.length} 个已过期空工作区`, `${emptyIds.length} expired empty workspace`, `${emptyIds.length} expired empty workspaces`);
     const note = free.length && emptyIds.length
-      ? L(`将删除 ${convs} 与 ${emptyAgents} 的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${convs} and ${emptyAgents}. This cannot be undone; each CLI's own session files are not affected.`)
+      ? L(
+        `将删除 ${free.length} 个会话与 ${emptyIds.length} 个已过期空工作区的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`,
+        `Deletes history for ${free.length} ${free.length === 1 ? "conversation" : "conversations"} and ${emptyIds.length} ${emptyIds.length === 1 ? "expired empty workspace" : "expired empty workspaces"}. This cannot be undone; each CLI's own session files are not affected.`,
+      )
       : free.length
-        ? L(`将删除 ${convs} 的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${convs}. This cannot be undone; each CLI's own session files are not affected.`)
+        ? plural(
+          free.length,
+          `将删除 ${free.length} 个会话的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`,
+          `Deletes history for ${free.length} conversation. This cannot be undone; each CLI's own session files are not affected.`,
+          `Deletes history for ${free.length} conversations. This cannot be undone; each CLI's own session files are not affected.`,
+        )
         : L("交接文档和工作区记录会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes and workspace records will also be deleted and cannot be recovered; each CLI's own session files are not affected.");
     const answer = await ask({
       title: L(`删除${what}？`, `Delete ${what}?`),
@@ -292,11 +298,13 @@ const Actions = {};
         results.push(...forgot);
       }
       const failed = results.filter((r) => !["deleted", "missing"].includes(r.status));
-      const deletedAgents = plural(emptyIds.length, `${emptyIds.length} 个工作区`, `${emptyIds.length} workspace`, `${emptyIds.length} workspaces`);
       if (failed.length) say(plural(failed.length, `${failed.length} 项未删除：${failed[0].message}`, `${failed.length} item not deleted: ${failed[0].message}`, `${failed.length} items not deleted: ${failed[0].message}`), true);
-      else if (free.length && emptyIds.length) say(L(`已删除 ${convs} 与 ${deletedAgents}`, `Deleted ${convs} and ${deletedAgents}`));
-      else if (emptyIds.length) say(L(`已删除 ${deletedAgents}`, `Deleted ${deletedAgents}`));
-      else say(L(`已删除 ${convs}`, `Deleted ${convs}`));
+      else if (free.length && emptyIds.length) say(L(
+        `已删除 ${free.length} 个会话与 ${emptyIds.length} 个工作区`,
+        `Deleted ${free.length} ${free.length === 1 ? "conversation" : "conversations"} and ${emptyIds.length} ${emptyIds.length === 1 ? "workspace" : "workspaces"}`,
+      ));
+      else if (emptyIds.length) say(plural(emptyIds.length, `已删除 ${emptyIds.length} 个工作区`, `Deleted ${emptyIds.length} workspace`, `Deleted ${emptyIds.length} workspaces`));
+      else say(plural(free.length, `已删除 ${free.length} 个会话`, `Deleted ${free.length} conversation`, `Deleted ${free.length} conversations`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }

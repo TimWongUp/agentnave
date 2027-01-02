@@ -93,9 +93,21 @@ pub fn save(app: &AppHandle, payload: &Value) -> Result<Value, String> {
     Ok(document)
 }
 
+pub(super) fn broadcast_payload(mut general: Value, locale: &str) -> Value {
+    let choice = general["language"].as_str().unwrap_or("system");
+    let resolved = if general::is_english_lang(general::resolved_language(choice, locale)) {
+        "en"
+    } else {
+        "zh-CN"
+    };
+    general["resolved_language"] = json!(resolved);
+    general
+}
+
 pub fn apply(app: &AppHandle) -> Result<(), String> {
     let mut general = general::current();
     general["autostart"] = json!(autostart::is_enabled(app)?);
+    let detail = broadcast_payload(general.clone(), &general::system_locale());
     app.set_theme(match general["theme"].as_str() {
         Some("light") => Some(tauri::Theme::Light),
         Some("dark") => Some(tauri::Theme::Dark),
@@ -107,7 +119,7 @@ pub fn apply(app: &AppHandle) -> Result<(), String> {
         *app.state::<Runtime>().scale.lock().unwrap() = general["scale"].as_u64().unwrap_or(100);
     }
     let script = format!(
-        "window.dispatchEvent(new CustomEvent('agentnave:preferences', {{detail: {general}}}));"
+        "window.dispatchEvent(new CustomEvent('agentnave:preferences', {{detail: {detail}}}));"
     );
     for window in app.webview_windows().values() {
         let _ = window.eval(&script);
@@ -200,4 +212,29 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     app.manage(crate::Updates::new(check));
     *app.state::<Runtime>().menu.lock().unwrap() = vec![open, settings, quit];
     Ok(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_payload_includes_resolved_html_language_for_system_and_explicit_choices() {
+        let system_zh = broadcast_payload(json!({"language": "system", "theme": "dark"}), "zh-CN");
+        assert_eq!(system_zh["language"], "system");
+        assert_eq!(system_zh["resolved_language"], "zh-CN");
+        assert_eq!(system_zh["theme"], "dark");
+
+        let system_en = broadcast_payload(json!({"language": "system"}), "en-US");
+        assert_eq!(system_en["resolved_language"], "en");
+
+        let system_other = broadcast_payload(json!({"language": "system"}), "ja-JP");
+        assert_eq!(system_other["resolved_language"], "en");
+
+        let explicit_en = broadcast_payload(json!({"language": "en"}), "zh-CN");
+        assert_eq!(explicit_en["resolved_language"], "en");
+
+        let explicit_zh = broadcast_payload(json!({"language": "zh"}), "en-US");
+        assert_eq!(explicit_zh["resolved_language"], "zh-CN");
+    }
 }

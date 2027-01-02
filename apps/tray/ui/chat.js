@@ -1096,8 +1096,8 @@ addEventListener("agentnave:language", () => {
   state.headKey = "";
   renderSideToggle();
   if (state.groupsLoaded) renderList();
-  if (state.chat) renderAll(state.chat, false);
-  else if (state.blank) showBlank(state.blank);
+  if (state.blank) showBlank(state.blank);
+  else if (state.chat) renderAll(state.chat, false);
   void AN.providerHealth?.refresh(document.getElementById("provider-health-alert"));
 });
 addEventListener("agentnave:voice", () => {

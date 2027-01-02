@@ -927,6 +927,11 @@
     }
     void AN.voice.refresh();
   });
+  window.addEventListener("agentnave:language", () => {
+    drawListen();
+    publish();
+    window.dispatchEvent(new Event("agentnave:voice"));
+  });
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });
   AN.voice = { ingest, decorate, controls, stop, beforeAnswers,

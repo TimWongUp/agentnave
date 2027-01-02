@@ -296,3 +296,129 @@ test("mounted themeSwitch updates aria-label and button titles live on agentnave
   assert.equal(group.children[1].getAttribute("title"), "浅色");
   assert.equal(group.children[2].getAttribute("title"), "深色");
 });
+
+test("chat.js language switch prioritizes state.blank over stale state.chat", () => {
+  const src = readFileSync(`${__dirname}/../chat.js`, "utf8").replace(/\r\n/g, "\n");
+  const showStart = src.indexOf("function showBlank(kind) {");
+  const showEnd = src.indexOf("\n// ---------------------------------------------------------------- refresh", showStart);
+  const langStart = src.indexOf('addEventListener("agentnave:language", () => {');
+  const langEnd = src.indexOf("\n});", langStart) + 4;
+  assert.ok(showStart > 0 && showEnd > showStart && langStart > 0 && langEnd > langStart);
+
+  let lang = "zh-CN";
+  let renderedAll = 0;
+  let renderedList = 0;
+  let renderedSide = 0;
+  const blankNote = makeNode("div");
+  const listeners = new Map();
+  const state = { blank: null, chat: { group: "old" }, groupsLoaded: true, listKey: "k", chatKey: "c", headKey: "h", loaded: null, drawer: { kind: "all" } };
+  const el = { blank: makeNode("div"), office: makeNode("div"), hive: makeNode("div"), head: makeNode("div"), drawer: makeNode("div"), convToggle: makeNode("button"), ticker: makeNode("div"), jump: makeNode("button"), drUsage: makeNode("div") };
+  const ctx = {
+    state, el,
+    AN: { providerHealth: { refresh() {} } },
+    L: (zh, en) => (lang.startsWith("en") ? en : zh),
+    h: (tag, attrs, ...kids) => {
+      const node = makeNode(tag, { attrs });
+      node.append(...kids);
+      return node;
+    },
+    $: (id) => (id === "blank-note" ? blankNote : null),
+    href: (p) => p,
+    document: { getElementById: () => null },
+    renderSideToggle: () => { renderedSide++; },
+    renderList: () => { renderedList++; },
+    renderAll: () => { renderedAll++; },
+    refresh: () => {},
+    addEventListener(name, fn) { (listeners.get(name) || listeners.set(name, []).get(name)).push(fn); },
+  };
+  vm.runInNewContext(`${src.slice(showStart, showEnd)}\n${src.slice(langStart, langEnd)}`, ctx);
+
+  ctx.showBlank("missing");
+  assert.equal(blankNote.children[0].children[0], "找不到这个工作区");
+
+  lang = "en";
+  for (const fn of listeners.get("agentnave:language") || []) fn();
+  assert.equal(renderedAll, 0, "stale state.chat must not override visible blank state");
+  assert.equal(renderedSide, 1);
+  assert.equal(renderedList, 1);
+  assert.equal(blankNote.children[0].children[0], "Workspace not found");
+  assert.equal(blankNote.children[2].children[0], "Back to projects");
+
+  lang = "zh-CN";
+  for (const fn of listeners.get("agentnave:language") || []) fn();
+  assert.equal(renderedAll, 0);
+  assert.equal(blankNote.children[0].children[0], "找不到这个工作区");
+
+  ctx.showBlank(null);
+  lang = "en";
+  for (const fn of listeners.get("agentnave:language") || []) fn();
+  assert.equal(renderedAll, 1, "when not blank, state.chat renders on language switch");
+});
+
+test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across language switches", () => {
+  const stateSrc = readFileSync(`${__dirname}/../chat-state.js`, "utf8").replace(/\r\n/g, "\n");
+  const noteLine = stateSrc.match(/const unknownModelNote = .*;/);
+  assert.ok(noteLine, "chat-state.js exports dynamic unknownModelNote()");
+  let lang = "zh-CN";
+  const noteCtx = { L: (zh, en) => (lang.startsWith("en") ? en : zh) };
+  vm.runInNewContext(`${noteLine[0]}\nglobalThis.unknownModelNote = unknownModelNote;`, noteCtx);
+  assert.match(noteCtx.unknownModelNote(), /没有指定模型/);
+  lang = "en";
+  assert.match(noteCtx.unknownModelNote(), /No model was specified/);
+  lang = "zh-CN";
+  assert.match(noteCtx.unknownModelNote(), /没有指定模型/);
+
+  const officeSrc = readFileSync(`${__dirname}/../chat-office.js`, "utf8").replace(/\r\n/g, "\n");
+  const createStart = officeSrc.indexOf("function createBoss() {");
+  const createEnd = officeSrc.indexOf("\nfunction drawerVisible()", createStart);
+  const updateStart = officeSrc.indexOf("function updateBoss(rec, c, n) {");
+  const updateEnd = officeSrc.indexOf("\n// Once the new boss has spoken", updateStart);
+  assert.ok(createStart > 0 && createEnd > createStart && updateStart > 0 && updateEnd > updateStart);
+
+  for (const [linear, zhExpected, enExpected] of [[false, "主管办公室", "Supervisor’s office"], [true, "主管", "Supervisor"]]) {
+    lang = "zh-CN";
+    const boss = makeNode("div");
+    const officeCtx = {
+      el: { boss },
+      L: (zh, en) => (lang.startsWith("en") ? en : zh),
+      h: (tag, attrs, ...kids) => {
+        const node = makeNode(tag, { attrs });
+        node.append(...kids);
+        node.textContent = kids.filter(k => typeof k === "string").join("");
+        return node;
+      },
+      img: () => makeNode("img"),
+      drawnDesk: () => makeNode("svg"),
+      Laptop: { create: () => makeNode("div") },
+      arcFrame: () => ({ node: makeNode("div") }),
+      OfficeLook: { strip() {}, wear() {} },
+      ART: { character: () => "c", head: () => makeNode("span") },
+      linearOffice: () => linear,
+      openScope() {},
+      seatHolder: () => ({ host: "claude", model: "", former: null, current: true }),
+      hostTile: () => makeNode("span"),
+      dress() {},
+      paintDisc() {},
+      dressBossSet() {},
+      dressLid() {},
+      hangPortrait() {},
+      recentlyActive: () => false,
+      deskParts: () => ({ name: "", effort: "" }),
+      renderBossState() {},
+      handoffNotes: () => [],
+      activeSelection: () => null,
+      setAttr(node, k, v) { if (v == null) node.removeAttribute(k); else node.setAttribute(k, v); },
+      setText(node, text) { node.textContent = String(text ?? ""); },
+    };
+    vm.runInNewContext(`${officeSrc.slice(createStart, createEnd)}\n${officeSrc.slice(updateStart, updateEnd)}`, officeCtx);
+    const rec = officeCtx.createBoss();
+    const chat = { host: "claude", label: "Claude Code" };
+    assert.equal(rec.zoneName.textContent, zhExpected);
+    lang = "en";
+    officeCtx.updateBoss(rec, chat, { running: 0, review: 0, asking: 0 });
+    assert.equal(rec.zoneName.textContent, enExpected);
+    lang = "zh-CN";
+    officeCtx.updateBoss(rec, chat, { running: 0, review: 0, asking: 0 });
+    assert.equal(rec.zoneName.textContent, zhExpected);
+  }
+});

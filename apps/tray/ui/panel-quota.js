@@ -89,7 +89,7 @@
     reconcile(document.getElementById("quota-items"), list.map((row) => {
       let link = links.get(row.provider);
       if (!link) links.set(row.provider, (link = { el: h("a.quota"), key: "" }));
-      const key = JSON.stringify([row, tight, row.back && clock(row.back, now)]);
+      const key = JSON.stringify([document.documentElement.lang, row, tight, row.back && clock(row.back, now)]);
       if (link.key !== key) {
         link.key = key;
         setAttr(link.el, "href", href(row.held ? "/settings/#apps" : "/usage/"));
