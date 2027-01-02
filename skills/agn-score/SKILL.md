@@ -7,7 +7,7 @@ description: Batch scoring and triage — use when the user asks to filter, scor
 
 Reply to the user in the user's language (unless they ask otherwise).
 
-`score` sends a batch of items to the source configured under **Settings → Orchestration & seats → Decision Model**, evaluates the same set of checks on every item, and classifies each as `keep`, `drop`, or `review` by threshold (or ranks the top N). It writes no code and launches no CLI—ideal for tasks like "pick usable screenshots from these 200 images" or "rank these titles by appeal".
+`score` sends a batch of items to the source configured under **Settings → Orchestration & seats → Decision model**, evaluates the same set of checks on every item, and classifies each as `keep`, `drop`, or `review` by threshold (or ranks the top N). It writes no code and launches no CLI—ideal for tasks like "pick usable screenshots from these 200 images" or "rank these titles by appeal".
 
 ## Designing Checks
 
