@@ -507,16 +507,27 @@ test("with less motion wanted nothing turns, and whoever is at work is in the me
 });
 
 test("whatever became of someone their wheel has all its teeth, and the state is its colour", () => {
-  const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], drawn = (h) => h.gear.el.querySelector("path").getAttribute("d");
+  const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], cogs = (h) => h.gear.b.querySelectorAll(".cog"), drawn = (h) => cogs(h)[0].getAttribute("d");
+  // All of the outline is there, tooth for tooth; what comes after it is cut out of the inside.
+  const whole = () => { for (const [h, outline] of [[hosts[0], G.outerOutline(G.TEETH.member)], [hosts[1], G.outerOutline(G.TEETH.member)], [lead, G.outline(G.TEETH.lead)]]) assert.ok(cogs(h).length === 1 && drawn(h).startsWith(outline), "all its teeth, in one piece"); };
   G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
-  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  whole();
   assert.equal(hosts[0].gear.el.className, "gear gear-outline");
-  assert.equal(hosts[0].gear.el.querySelector("path").getAttribute("fill-rule"), null, "small member gear has no inner cutout");
+  // A small one is open only behind the face, and there is solid ground under all of it, so no rim shows inside the face and nothing through it.
+  const [, hole] = /^M(\S+) 0A\S+ \S+ 0 1 0 -\1 0A\S+ \S+ 0 1 0 \1 0Z$/.exec(drawn(hosts[0]).slice(G.outerOutline(G.TEETH.member).length)), ground = hosts[0].gear.el.querySelector(".bay .ground");
+  assert.ok(Number(hole) > G.FACE / 2 && Number(hole) < G.wheel(G.TEETH.member).root - 2, `the hole is hidden by the face: ${hole}`);
+  assert.ok(ground && !ground.closest("b") && Number(ground.getAttribute("r")) > Number(hole), "and the ground reaches under the rim");
+  // A large one is crossed out within its rim: no cut comes near a tooth, or near whoever stands in it.
+  const cuts = drawn(lead).slice(G.outline(G.TEETH.lead).length), radii = [...cuts.matchAll(/A(\S+) \1 0 0 [01]/g)].map(([, r]) => Number(r)).filter((r) => r > 20), { root } = G.wheel(G.TEETH.lead);
+  assert.equal((cuts.match(/Z/g) || []).length, 12);
+  assert.ok(Math.min(...radii) > root - G.RIM + 2 && Math.max(...radii) < root - 2, `${Math.min(...radii)} ${Math.max(...radii)}`);
   assert.equal((G.outerOutline(G.TEETH.member).match(/Z/g) || []).length, 1, "outerOutline is a single closed contour");
   assert.equal(G.FACE, 80);
   G.set(lead, { ...spec(G, hosts, 2, []), calm: true });
-  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
-  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: var\(--state, var\(--faint\)\);/);
+  whole();
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8");
+  assert.match(css, /:is\(\.gear, \.rack, \.pinion\) \.cog \{ --part: var\(--state, var\(--faint\)\);/);
+  assert.match(css, /:is\(\.gear, \.pinion\) \.ground \{ fill: var\(--bg\); \}/);
 });
 
 test("from four on three are seen: whoever is at their answer, who waits for a reply, who answered last, and nobody moves for less", () => {
@@ -633,7 +644,7 @@ test("a chain that only walks is never cut, as a cut costs a surface on every fr
   for (const theme of ["clockwork", "tide"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
     const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`;
     root.dataset.officeTheme = theme;
-    const spec = { long, from: 254, to: 148.5, u }, cut = () => node.children[0].classList.contains("hurries");
+    const spec = { long, from: 254, to: 148.5, u }, cut = () => node.querySelector(".chain").classList.contains("hurries");
     G.belt(node, { ...spec, on: true, calm: true });
     const step = 2 * strips(node)[1][1] - strips(node)[0][1] - strips(node)[1][1];
     assert.ok(step > 4.9 * u && !cut() && seen(node, step, long), what);
@@ -705,7 +716,7 @@ test("a message is a link of the chain: it lies where a link does, goes with it 
     at(5000);
     G.belt(node, { ...spec, on });
     // As long as it is seen, and only for a message as much longer as that takes it, and cut off.
-    const drawn = () => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(".goes path").getAttribute("d")).map(Number); return [x, x + w]; }, cut = () => node.children[0].classList.contains("hurries"), short = drawn();
+    const drawn = () => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(".goes path").getAttribute("d")).map(Number); return [x, x + w]; }, cut = () => node.querySelector(".chain").classList.contains("hurries"), short = drawn();
     assert.ok(seen(node, step) && !cut(), "as far as it is seen, and never past the wheel's middle");
     G.send(node, "dispatch", back);
     assert.ok(covers(node, way + step, step) && cut(), "and all the way under both of them");

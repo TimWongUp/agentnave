@@ -176,6 +176,7 @@ function measureArcPx(text, fontPx, weightToken = "--fw-regular") {
 const seatWidth = (s, font) => measureArcPx(s, font) + s.length * 0.01 * font; // on a rim and at a table letters stand .01em further apart (chat.css)
 // What the rim says: the model and, right after it, the effort. Where that is too long fast goes first, then the end of the model
 // as far as it has to, and never the effort. Part of a version would be another's, so a number is there in one piece or not at all.
+// It ends at a word, unless that leaves one word alone or less than half of what there is room for: "Claude…" is any of them.
 function fitArcMeta(model, effort, maxPx, fontPx) {
   const level = effort.replace(/(?:^| · )fast$/, ""), fits = (text) => seatWidth(text, fontPx) <= maxPx;
   const whole = [effort, level].map((tail) => [model, tail].filter(Boolean).join(" · ")).find(fits);
@@ -183,7 +184,9 @@ function fitArcMeta(model, effort, maxPx, fontPx) {
   const all = letters(model), tail = level && ` · ${level}`;
   for (let n = all.length - 1; n > 0; n--) {
     const part = all.slice(0, n).join(""), kept = (/[\d.]/.test(all[n]) ? part.replace(/\d[\d.]*$/, "") : part).replace(/[\s.-]+$/, "");
-    if (kept && fits(`${kept}…${tail}`)) return `${kept}…${tail}`;
+    if (!kept || !fits(`${kept}…${tail}`)) continue;
+    const words = /[\s_/-]/.test(model[kept.length]) ? kept : kept.replace(/[\s_/-]+[^\s_/-]*$/, "");
+    return `${/[\s_/-]/.test(words) && words.length * 2 >= kept.length ? words : kept}…${tail}`;
   }
   return fits(level) ? level : "";
 }
@@ -394,15 +397,23 @@ function deskHash(s) {
   for (let i = 0; i < s.length; i++) v = Math.imul(v ^ s.charCodeAt(i), 16777619);
   return v >>> 0;
 }
-// The furniture of the host the supervisor works in. One without a desk of its own has the theme's (office-look.js).
+// The supervisor's furniture: the theme's own where it has any, and else that of the host they work in. One without a desk of its own has
+// the theme's (office-look.js). The laptop is the host's in either.
 function dressBossSet(rec, host) {
-  const set = BOSS_SET[host] || "";
-  if (!set) OfficeLook.desk(rec.plain, true);
+  const set = BOSS_SET[host] || "", own = OfficeLook.desk(rec.plain, true, rec.ownChair), suite = own ? "own" : set;
+  if (rec.bossSuite !== suite) {
+    if (!own) rec.chair.src = ART.url(`office/${set ? `boss-chair-${set}` : "chair"}.webp`);
+    if (!own && set) rec.desk.src = ART.url(`office/boss-desk-${set}.webp`);
+    if ((suite === "own") !== (rec.bossSuite === "own")) {
+      const [chair, other] = own ? [rec.ownChair, rec.chair] : [rec.chair, rec.ownChair];
+      rec.scene.insertBefore(chair, other);
+      other.remove();
+    }
+    rec.front?.replaceChildren(own || !set ? rec.plain : rec.desk, rec.laptop);
+    rec.bossSuite = suite;
+  }
   if (rec.bossSet === set) return;
   rec.bossSet = set;
-  rec.chair.src = ART.url(`office/${set ? `boss-chair-${set}` : "chair"}.webp`);
-  if (set) rec.desk.src = ART.url(`office/boss-desk-${set}.webp`);
-  rec.front?.replaceChildren(set ? rec.desk : rec.plain, rec.laptop);
   rec.laptop.laptop.dress(set);
 }
 function linearOffice() {
@@ -452,6 +463,7 @@ function createBoss() {
     rec.chair = img("l-chair", "chair");
     rec.desk = h("img.l-desk", { alt: "", draggable: "false" });
     rec.plain = drawnDesk();
+    rec.ownChair = svg("svg", { class: "l-chair", viewBox: "0 0 266 266", "aria-hidden": "true" });
     rec.laptop = Laptop.create(rec.lid);
     rec.arc = arcFrame("boss");
     rec.front = h("div.front");
@@ -474,6 +486,15 @@ function createBoss() {
   );
   // The supervisor stands for everything that goes on here.
   el.boss.onclick = () => openScope({ kind: "all" }, el.boss);
+  // On the canvas they can be gone to like anyone else there; linear shows them as a part of the page.
+  const canvas = !linearOffice();
+  setAttr(el.boss, "tabindex", canvas ? "0" : null);
+  setAttr(el.boss, "role", canvas ? "button" : null);
+  el.boss.onkeydown = (e) => {
+    if (!canvas || e.target !== el.boss || !["Enter", " "].includes(e.key)) return;
+    e.preventDefault();
+    if (!e.repeat) el.boss.click();
+  };
   return rec;
 }
 function drawerVisible() {
@@ -1783,6 +1804,7 @@ const Orbit = (() => {
   const ZOOM = { min: 0.45, max: 2.4 };
   const PAD = { x: 22, top: 12, bottom: 54 }; // the overview leaves the camera buttons' strip free
   const FOCUS_PAD = 36;
+  const CORE = { kind: "boss" }, CORE_PAD = 14; // the supervisor as what the camera is at, and the air around their dial
   const EDGE = 120; // this much of the floor always stays in view
   const DRAG = 5;
   // The canvas is one picture: the camera shows all of it larger or smaller, text included, and lays nothing out. The further out
@@ -1803,6 +1825,8 @@ const Orbit = (() => {
   let drawn = false;
   let order = []; // desks clockwise, then meeting tables from left to right
   const placed = new Map(); // node -> its place
+  const feet = h("i.strand-feet", { "aria-hidden": "true" }); // what the lines are clamped to the supervisor's dial with: over all of the lines, and under everyone
+  world.insertBefore(feet, el.wires.nextSibling);
   const layers = new WeakMap(); // node -> { dense }: how much larger than in the world it is painted (sharpen)
   const on = () => world.dataset.layout === "orbit";
   const visible = () => on() && stage.clientWidth > 0 && stage.clientHeight > 0;
@@ -1834,6 +1858,13 @@ const Orbit = (() => {
     const most = clamp(2.2 / (text || TEXT[0]), 1.05, 1.35); // the larger the text of this floor, the less near
     const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, most);
     return { k, x: w / 2 - (r.x + r.w / 2) * k, y: h / 2 - (r.y + r.h / 2) * k };
+  }
+  // The supervisor's dial fills the stage, however large the text of this floor is: what there is to see in it is small. A narrow stage
+  // shows less than all of it, but always nearer than the overview does.
+  function aimCore() {
+    const w = stage.clientWidth - covered(), h = stage.clientHeight, out = RING.boss + RING.case + CORE_PAD;
+    const k = clamp(Math.max(Math.min(w, h) / (2 * out), 1.5 * fit().k), ZOOM.min, ZOOM.max);
+    return { k, x: w / 2, y: h / 2 };
   }
   const hold = ({ x, y, k }) => ({
     k,
@@ -1879,7 +1910,10 @@ const Orbit = (() => {
     for (const [node, r] of placed) {
       paint(node, r, (layers.get(node) || layers.set(node, {}).get(node)));
       const strand = strands.get(node), [X, Y] = strand ? endOf(r) : [];
-      if (strand) paint(strand.node, { x: Math.min(0, X), y: Math.min(0, Y), w: Math.abs(X), h: Math.abs(Y) }, strand); // it turns about the middle of the world, and needs no place
+      if (!strand) continue;
+      const along = { x: Math.min(0, X), y: Math.min(0, Y), w: Math.abs(X), h: Math.abs(Y) }; // it turns about the middle of the world, and needs no place
+      paint(strand.node, along, strand);
+      paint(strand.foot.node, along, strand.foot);
     }
   }
   // The camera rests: what it kept waiting is laid out now, unless the floor is in the reader's hand.
@@ -1931,7 +1965,7 @@ const Orbit = (() => {
   function settle(raw) {
     if (view?.scope) {
       const node = targetOf(view.scope);
-      if (node?.isConnected && node.offsetWidth) return apply(aim(box(node)), raw);
+      if (node?.isConnected && node.offsetWidth) return apply(view.scope === CORE ? aimCore() : aim(box(node)), raw);
       view = { free: cam };
     }
     apply(view ? hold(view.free) : fit(), raw);
@@ -1952,9 +1986,10 @@ const Orbit = (() => {
     place();
   }
   const wide = () => look(null);
-  function follow(scope) {
+  // `opener`: what was clicked. All messages are the whole floor, unless it was the supervisor who was asked for them.
+  function follow(scope, opener) {
     if (!on() || !scope || scope.kind === "isolated" || !targetOf(scope)) return;
-    look(scope.kind === "all" ? null : scope);
+    look(scope.kind === "all" ? (opener === el.boss ? CORE : null) : scope);
   }
   function halt() {
     if (!flight) return false;
@@ -2286,6 +2321,7 @@ const Orbit = (() => {
     }
     placed.clear();
     for (const entry of spots) placed.set(...entry);
+    world.toggleAttribute("data-many", blocks.length > 5);
     turnGears(spots, quiet);
     wire(blocks, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
@@ -2386,28 +2422,37 @@ const Orbit = (() => {
     routes.clear();
     const calm = !drawn || quiet || !canAnimate();
     const ends = new Set(blocks);
-    for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.delete(to); }
+    for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.get(to).foot.node.remove(); strands.delete(to); }
     for (const to of blocks) {
       routes.set(to, el.boss);
       if (to.classList.contains("pod")) for (const desk of crowd(to)) routes.set(desk, to.querySelector(".desk:not(.worker)"));
       if (!strands.has(to)) {
-        strands.set(to, { node: h("i.strand") });
+        strands.set(to, { node: h("i.strand"), foot: { node: h("i.strand-foot") } });
         el.wires.append(strands.get(to).node);
+        feet.append(strands.get(to).foot.node);
       }
       const strand = strands.get(to), gear = isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
       setClass(strand.node, `strand ${toneOf(to)}`);
       // It goes with the room it leads to (foldRoom).
       const over = to.classList.contains("closing");
-      if (!over) { strand.fold?.cancel(); strand.fold = null; }
-      else if (canAnimate()) strand.fold ||= strand.node.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" });
+      const parts = () => [strand.node, strand.foot.node].filter((part, i) => !i || part.firstChild); // tide's line has no foot
+      if (!over) { for (const run of strand.fold || []) run.cancel(); strand.fold = null; }
+      else if (canAnimate()) strand.fold ||= parts().map((part) => part.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" }));
       const entering = Boolean(enteringRooms?.has(to));
       // From behind the supervisor's dial to behind the wheel it drives: it runs while that turns.
-      const whole = Math.round(Math.hypot(...endOf(placed.get(to))));
+      const end = endOf(placed.get(to)), whole = Math.round(Math.hypot(...end));
+      strand.aim = Number(Math.atan2(end[1], end[0]).toFixed(4)); // which way it points at rest
       if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
-      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, bench: isRoom(to) ? gear : null, calm, enter: entering });
+      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, bench: isRoom(to) ? gear : null, calm, enter: entering, dock: strand.foot.node, aim: strand.aim, tail: tailOf(to, strand) });
       if (entering && typeof strand.node.animate === "function")
-        moves(strand.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
+        for (const part of parts()) moves(part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
     }
+  }
+  // How far the near end of a line has to be let out while someone comes from where a hand never draws them (OfficeGears.reach).
+  function tailOf(to, { long }) {
+    const body = bodies.get(to), boss = bodies.get(el.boss), [x, y] = endOf(placed.get(to)), { REACH } = OfficeGears;
+    const off = Math.hypot(x + body.dx - boss.dx, y + body.dy - boss.dy) - long, over = Math.abs(off) - REACH;
+    return over > 0 ? -Math.sign(off) * Math.min(over + 8, REACH) : 0;
   }
 
   // What the supervisor and a block say goes along the chain between them. A lead and its members have none, and nothing shows it.
@@ -2428,9 +2473,17 @@ const Orbit = (() => {
     if (!strand) return;
     // Always along the way from the supervisor's middle to the block's, wherever the two have got to. It neither stretches nor
     // shrinks: it hangs on the wheel, and what is over or short of it is behind the supervisor's dial.
-    const { long } = strand, boss = bodies.get(el.boss), X = x + hook[0] + dx - boss.dx, Y = y + hook[1] + dy - boss.dy, whole = Math.hypot(X, Y) || 1;
-    const from = clamp(whole - long, -RING.boss, RING.boss), tight = (whole - from) / long;
-    move(strand.node, `translate3d(${(boss.dx + (X / whole) * from).toFixed(2)}px, ${(boss.dy + (Y / whole) * from).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad)${Math.abs(tight - 1) > 1e-4 ? ` scaleX(${tight.toFixed(4)})` : ""}`);
+    const { long, foot } = strand, { wet, tail = 0 } = strand.node.belt || {}, boss = bodies.get(el.boss), X = x + hook[0] + dx - boss.dx, Y = y + hook[1] + dy - boss.dy, whole = Math.hypot(X, Y) || 1, aim = Math.atan2(Y, X), turn = `rotate(${aim.toFixed(4)}rad)`;
+    const off = whole - long, from = wet ? clamp(off, -RING.boss, RING.boss) : off, tight = (whole - from) / long;
+    move(strand.node, `translate3d(${(boss.dx + (X / whole) * from).toFixed(2)}px, ${(boss.dy + (Y / whole) * from).toFixed(2)}px, 0px) ${turn}${Math.abs(tight - 1) > 1e-4 ? ` scaleX(${tight.toFixed(4)})` : ""}`);
+    if (wet) return;
+    const keep = !isRoom(node) && hub(node)?.gear?.el.keep, by = aim - strand.aim; // on the wheel, where the chain goes in
+    if (keep) move(keep, Math.abs(by) > 1e-3 ? `rotate(${by.toFixed(4)}rad)` : "");
+    // The foot goes round the supervisor's dial and never leaves it. Who is so near that the line is all under them and the dial needs
+    // none: it would fly round as they pass the middle. Nor does anyone so far off that its end would show.
+    move(foot.node, `translate3d(${boss.dx.toFixed(2)}px, ${boss.dy.toFixed(2)}px, 0px) ${turn}`);
+    const seen = (clamp((whole - 130) / 70, 0, 1) * clamp(1 - (Math.abs(off + tail) - OfficeGears.REACH - 16) / 24, 0, 1)).toFixed(2), opacity = seen === "1.00" ? "" : seen;
+    for (const { style } of [strand.node, foot.node]) if (style.opacity !== opacity) style.opacity = opacity;
   }
   const wake = () => { beat ||= requestAnimationFrame(tick); };
   function tick(time) {
@@ -2448,6 +2501,7 @@ const Orbit = (() => {
     if (!busy) for (const body of all) if (!body.held && (!free || !held)) Object.assign(body, { dx: 0, dy: 0, vx: 0, vy: 0 });
     for (const body of all) hang(body);
     last = busy || moving ? time : 0; // at rest nothing asks for another frame
+    if (!last && !held) for (const { node } of strands.values()) OfficeGears.reach(node);
     if (last) wake();
   }
   // Another workspace, or linear, which lays the same nodes out as a page: nothing of the canvas may stay on them.
@@ -2460,13 +2514,14 @@ const Orbit = (() => {
     pull = null;
     for (const node of placed.keys()) vacate(node);
     OfficeGears.prune();
-    world.removeAttribute("data-hide-models");
+    for (const name of ["data-hide-models", "data-many"]) world.removeAttribute(name);
     order = [];
     placed.clear();
     bodies.clear();
     for (const { node } of strands.values()) OfficeGears.slack(node);
     strands.clear();
     el.wires.replaceChildren();
+    feet.replaceChildren();
     world.style.transform = shown = "";
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
@@ -2556,6 +2611,7 @@ const Orbit = (() => {
   stage.addEventListener("scroll", () => { if (on()) stage.scrollTop = stage.scrollLeft = 0; });
   stage.addEventListener("focusin", (e) => {
     if (!visible() || !bounds || !e.target.matches(":focus-visible") || e.target.closest(".cam, .corner")) return;
+    if (e.target === el.boss && view?.scope === CORE) return; // they fill the stage already
     const r = box(e.target), w = stage.clientWidth - covered(), h = stage.clientHeight;
     const x = r.x * cam.k + cam.x, y = r.y * cam.k + cam.y;
     const dx = clamp(0, 24 - x, w - 24 - x - r.w * cam.k), dy = clamp(0, 24 - y, h - 24 - y - r.h * cam.k);
@@ -2586,6 +2642,23 @@ const Orbit = (() => {
     peekKey = null;
     if (peek) peek.hidden = true;
   }
+  function standPeek(node) {
+    peek.hidden = false;
+    const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
+    const above = r.top - s.top - 10 - high >= 8;
+    peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
+    peek.style.top = `${stage.scrollTop + (above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10))}px`;
+  }
+  // Whoever it is: their name, what there is to know of them in a line, and the last that was said.
+  function tellPeek(node, name, facts, last, ...more) {
+    peek.replaceChildren(...[
+      h("b", {}, name),
+      h("small", {}, facts.filter(Boolean).join(" · ")),
+      ...more,
+      last && h("p", {}, (isReport(last) ? gistOf(last, state.ctx) : plain(last.text)).slice(0, 160)),
+    ].filter(Boolean));
+    standPeek(node);
+  }
   function drawPeek(node) {
     if (!node.isConnected || node.closest("[hidden]") || pan?.moved) return;
     if (flight) return void (peekTimer = setTimeout(() => drawPeek(node), CAMERA.time * 1000 + 60 - (flight.run.currentTime || 0))); // beside where they will be
@@ -2600,12 +2673,15 @@ const Orbit = (() => {
         alerts.length && h("small", {}, `${L("收起中待处理", "Folded attention")}：${alerts.join("；")}`),
         ...lines.map((line) => h("small", {}, line)),
       ].filter(Boolean));
-      peek.hidden = false;
-      const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
-      const above = r.top - s.top - 10 - high >= 8;
-      peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
-      peek.style.top = `${stage.scrollTop + (above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10))}px`;
+      standPeek(node);
       return;
+    }
+    if (node.matches(".boss-ring")) {
+      const { c } = state.ctx, { cli, st, arc } = state.bossRec, holder = seatHolder(c);
+      // Their own words: not their predecessor's, nor what members hand in.
+      const last = holder.current && c.messages.findLast((m) => isBoss(m) && m.speaker.provider === holder.host && m.kind !== "typing" && m.text && !isReport(m));
+      // Their CLI is their name. No record says which account they are on.
+      return tellPeek(node, cli.textContent, [arc.model, arc.effort, L("主管", "Supervisor"), st.textContent], last);
     }
     const d = state.ctx?.desks.get(node.dataset.desk || node.dataset.key);
     if (!d) return;
@@ -2613,23 +2689,14 @@ const Orbit = (() => {
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
     const linear = linearOffice(), rec = state.deskRecs.get(d.key), access = linear && { read: L("只读", "Read-only"), write: L("可写", "Writable") }[d.access];
     const title = node.matches(".desk:not(.compact)") ? deskTitle(d) : d.role;
-    peek.replaceChildren(...[
-      h("b", {}, title || deskName(d)),
-      h("small", {}, [title && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word].filter(Boolean).join(" · ")),
+    tellPeek(node, title || deskName(d), [title && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word], last,
       linear && h("small", {}, [rec?.led, L(`首次出现 ${fullTime(d.first_seen)}`, `First seen ${fullTime(d.first_seen)}`), L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)].filter(Boolean).join(" · ")),
-      linear && d.identity?.model_source === "unknown" && h("small", {}, (typeof unknownModelNote === "function" ? unknownModelNote() : UNKNOWN_MODEL_NOTE).trim()),
-      last && h("p", {}, (isReport(last) ? gistOf(last, state.ctx) : plain(last.text)).slice(0, 160)),
-    ].filter(Boolean));
-    peek.hidden = false;
-    const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
-    const above = r.top - s.top - 10 - high >= 8;
-    peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
-    peek.style.top = `${stage.scrollTop + (above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10))}px`;
+      linear && d.identity?.model_source === "unknown" && h("small", {}, (typeof unknownModelNote === "function" ? unknownModelNote() : UNKNOWN_MODEL_NOTE).trim()));
   }
   if (peek) {
     stage.addEventListener("pointerover", (e) => {
-      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk], .room-more") : null;
-      const nextKey = node ? (node.matches(".room-more") ? `more:${node.dataset.room}` : node.dataset.key) : null;
+      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk], .room-more, .boss-ring") : null;
+      const nextKey = node ? (node.matches(".room-more") ? `more:${node.dataset.room}` : node.matches(".boss-ring") ? "boss" : node.dataset.key) : null;
       if (nextKey === peekKey) return;
       hidePeek();
       if (!node || e.buttons) return;

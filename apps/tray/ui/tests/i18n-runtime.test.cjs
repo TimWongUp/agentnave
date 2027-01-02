@@ -390,6 +390,7 @@ test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across l
       },
       img: () => makeNode("img"),
       drawnDesk: () => makeNode("svg"),
+      svg: () => makeNode("svg"),
       Laptop: { create: () => makeNode("div") },
       arcFrame: () => ({ node: makeNode("div") }),
       OfficeLook: { strip() {}, wear() {} },

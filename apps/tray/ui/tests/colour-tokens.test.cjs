@@ -15,7 +15,7 @@ const POINTS = ["im-bg", "im-member", "im-raised", "im-inner"];
 const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"].flatMap((name) => [`term-${name}`, `term-bright-${name}`]);
 
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
-const SHORE = "the sand, water and piles tide's desks and tables are made of", BRASS = "clockwork's brass", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
+const SHORE = "the sand, water and piles tide's desks and tables are made of", STEEL = "the steel and nickel silver clockwork is made of", GILT = "clockwork's gilt: a wheel, a setting, a pillar, an hour, and the thin line of a specialist", BLUED = "clockwork's blued steel: hands and springs", STONE = "a jewel a pivot of clockwork's turns in", LEATHER = "the leather of the supervisor's chair and pad", GLASS = "the glass over the balance on the supervisor's desk", TEA = "what is in the cup there", SHEEN = "the light on clockwork's metal, and the shadow under it", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
 const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -26,7 +26,15 @@ const LITERALS = {
   "usage.css": { "#fff": "the white a brand's logo is drawn on" },
   "score.css": { "#000": "what a video leaves free of its frame" },
   "office-look.css": {
-    "#bda277": BRASS, "#94794a": BRASS,
+    "#3d3e41": STEEL, "#86878a": STEEL, "#2b2c2f": STEEL, "#4b4d51": STEEL, "#333538": STEEL, "#08080a": STEEL, "#85888d": STEEL, "#d3d6da": STEEL, "#404246": STEEL, "#17181a": STEEL, "#3a3c40": STEEL, "#2e3033": STEEL, "#0b0b0c": STEEL, "#6c6f74": STEEL, "#66696e": STEEL, "#3f4145": STEEL, "#2a2b2e": STEEL, "#c3c5c9": STEEL, "#7d828a": STEEL, "#c9cdd3": STEEL, "#44484e": STEEL, "#1b1d20": STEEL, "#e6e6e6": STEEL, "#040405": STEEL, "#1d1f23": STEEL, "#6b7077": STEEL, "#b3b9c1": STEEL, "#eef1f4": STEEL, "#44484f": STEEL, "#5d6269": STEEL, "#0c0d0f": STEEL, "#55585e": STEEL, "#7a7f87": STEEL, "#cfd3d8": STEEL, "#dfe3e8": STEEL, "#7b818a": STEEL, "#8b9098": STEEL, "#4b4e54": STEEL, "#555960": STEEL, "#43464c": STEEL, "#9aa0a8": STEEL, "#5d6168": STEEL, "#7b8088": STEEL, "#44474d": STEEL, "#c3c8ce": STEEL, "#f6f8fa": STEEL, "#25272b": STEEL, "#2c2e32": STEEL, "#6a6e75": STEEL, "#aab0b8": STEEL, "#858b93": STEEL, "#dfdfdf": STEEL, "#8c8c8c": STEEL, "#cbc5b9": STEEL, "#fbf9f5": STEEL, "#dcd7cc": STEEL, "#4a453c": STEEL, "#c9c4b9": STEEL, "#8d8678": STEEL, "#9f988a": STEEL, "#ebe8e1": STEEL, "#f3f1ec": STEEL, "#f6f4f0": STEEL, "#e6e3dc": STEEL, "#cbc6bb": STEEL, "#4b4740": STEEL, "#b0b3b8": STEEL, "#7e8288": STEEL, "#4d5156": STEEL, "#35332f": STEEL, "#77736b": STEEL, "#d9dce0": STEEL, "#7e838a": STEEL, "#a9adb3": STEEL, "#2b2a27": STEEL, "#ebe7df": STEEL, "#a39c8d": STEEL, "#a4a9b0": STEEL, "#b3b6ba": STEEL, "#55524c": STEEL, "#bebdb9": STEEL, "#fbf9f4": STEEL, "#e4e0d6": STEEL, "#cfc9bc": STEEL, "#ddd8cc": STEEL, "#f6f3ec": STEEL, "#bdb6a7": STEEL, "#b9b2a3": STEEL, "#8f8778": STEEL, "#6d675b": STEEL, "#a59d8c": STEEL, "#c9ccd0": STEEL, "#a9adb2": STEEL,
+    "#b5965a": GILT, "#f0deb0": GILT, "#6c5630": GILT, "#c39a55": GILT, "#ffe9b8": GILT, "#6b4c1e": GILT, "#c9b184": GILT, "#b8924a": GILT, "#f5e3b3": GILT, "#7b5c26": GILT, "#d3a654": GILT, "#fff0c6": GILT, "#8a6326": GILT, "#ecd9ae": GILT, "#d8b566": GILT,
+    "#7c93c4": BLUED, "#d5e0fa": BLUED, "#7fa6ff": BLUED, "#2f5fc4": BLUED, "#a9c6ff": BLUED, "#0a0d14": BLUED, "#dfe6f3": BLUED, "#86aaf7": BLUED, "#1f3f94": BLUED, "#6f95e6": BLUED,
+    "#aebbd0": STONE, "#c81e4e": STONE, "#ffb3c6": STONE, "#6d0c27": STONE, "#c9d5e6": STONE, "#c4174a": STONE, "#ffc4d3": STONE, "#7c0d2f": STONE,
+    "#34486f": LEATHER, "#22304f": LEATHER, "#151e34": LEATHER, "#47639b": LEATHER, "#2f4674": LEATHER, "#20325a": LEATHER,
+    "#bda277": GILT, "#94794a": GILT,
+    "#dfe9f5": GLASS, "#6f87a5": GLASS,
+    "#4a2c1b": TEA,
+    "#00000066": SHEEN, "#000000b3": SHEEN, "#fff": SHEEN, "#000": SHEEN,
     "#8ba3ae": TIDE, "#dfe7ea": TIDE, "#0b1215": TIDE, "#b9cdd6": TIDE, "#8fb0bd": TIDE, "#a9c4ce": TIDE, "#738c97": TIDE, "#fffef8": TIDE, "#7d98a4": TIDE, "#3f5b67": TIDE, "#e8f0f3": TIDE, "#a9bfc8": TIDE,
     "#1f5c74": SHORE, "#f4f8f5": SHORE, "#3b8aa6": SHORE, "#cdbd9a": SHORE, "#7d6e54": SHORE, "#a8977a": SHORE, "#2f6277": SHORE, "#14262d": SHORE, "#7fb8cb": SHORE, "#a8d4e2": SHORE, "#0f3543": SHORE, "#ffffff": SHORE, "#66b2ca": SHORE, "#f3e5c5": SHORE, "#a88f60": SHORE, "#d6c197": SHORE, "#6fb0c4": SHORE, "#42697a": SHORE, "#4b8296": SHORE,
   },
