@@ -128,17 +128,19 @@ jobs:
                   raise SystemExit(
                       f"Release notes must contain both '<!-- lang:zh -->' and '<!-- lang:en -->' sections: {notes}"
                   )
-              def visible_text(chunk: str) -> str:
+              def strip_comments(chunk: str) -> str:
                   return re.sub(r"<!--[\s\S]*?-->", "", chunk).strip()
-              zh_body = re.sub(r"\A# .*\n", "", sections["zh"])
+              zh_clean = strip_comments(sections["zh"])
+              zh_body = re.sub(r"\A# .*\n", "", zh_clean)
               zh_parts = re.split(r"^## 升级\s*$", zh_body, maxsplit=1, flags=re.M)
-              if len(zh_parts) < 2 or not visible_text(zh_parts[0]):
+              if len(zh_parts) < 2 or not zh_parts[0].strip():
                   raise SystemExit(
                       f"Chinese release notes need a '## 升级' separator and visible content before it: {notes}"
                   )
-              en_body = re.sub(r"\A# .*\n", "", sections["en"])
+              en_clean = strip_comments(sections["en"])
+              en_body = re.sub(r"\A# .*\n", "", en_clean)
               en_parts = re.split(r"^## Upgrade\s*$", en_body, maxsplit=1, flags=re.M)
-              if len(en_parts) < 2 or not visible_text(en_parts[0]):
+              if len(en_parts) < 2 or not en_parts[0].strip():
                   raise SystemExit(
                       f"English release notes need a '## Upgrade' separator and visible content before it: {notes}"
                   )
@@ -436,12 +438,12 @@ jobs:
               return tuple(int(part) for part in path.stem.removeprefix("v").split("."))
 
           def parse_release_notes(raw, path):
-              def visible_text(chunk):
+              def strip_comments(chunk):
                   return re.sub(r"<!--[\s\S]*?-->", "", chunk).strip()
               markers = list(re.finditer(r"^<!--\s*lang:(zh|en)\s*-->\s*$", raw, flags=re.M))
               if not markers:
-                  text = re.sub(r"\A# .*\n", "", raw.strip())
-                  zh = visible_text(re.split(r"^## 升级\s*$", text, flags=re.M)[0])
+                  text = re.sub(r"\A# .*\n", "", strip_comments(raw))
+                  zh = re.split(r"^## 升级\s*$", text, flags=re.M)[0].strip()
                   return zh, ({"zh": zh} if zh else {})
               sections = {}
               for idx, match in enumerate(markers):
@@ -453,13 +455,13 @@ jobs:
                   sections[lang] = raw[start:end].strip()
               i18n = {}
               if "zh" in sections:
-                  zh_body = re.sub(r"\A# .*\n", "", sections["zh"])
-                  zh = visible_text(re.split(r"^## 升级\s*$", zh_body, flags=re.M)[0])
+                  zh_body = re.sub(r"\A# .*\n", "", strip_comments(sections["zh"]))
+                  zh = re.split(r"^## 升级\s*$", zh_body, flags=re.M)[0].strip()
                   if zh:
                       i18n["zh"] = zh
               if "en" in sections:
-                  en_body = re.sub(r"\A# .*\n", "", sections["en"])
-                  en = visible_text(re.split(r"^## Upgrade\s*$", en_body, flags=re.M)[0])
+                  en_body = re.sub(r"\A# .*\n", "", strip_comments(sections["en"]))
+                  en = re.split(r"^## Upgrade\s*$", en_body, flags=re.M)[0].strip()
                   if en:
                       i18n["en"] = en
               fallback = i18n.get("zh") or i18n.get("en") or ""

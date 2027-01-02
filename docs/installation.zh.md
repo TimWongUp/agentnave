@@ -263,7 +263,7 @@ done
 在 Linux 无头环境或不使用桌面 App 时，服务默认按各 CLI 原生模型/档位与 `full` 权限运行（全局并发上限 12、单账号并发上限 6，不自动清理历史），可在数据根（`~/.agentnave/` 或 `AGENTNAVE_DATA_DIR`）手动编写：
 
 - `accounts.json`（`"version": 1`，`"accounts": [...]`）：登记 Claude 命名账号或 `claude`/`codex`/`antigravity` 独立运行环境（`"kind": "clean", "managed": true`，可用 `"shares"` 指向共用额度的账号 ID；目录位于 `~/.agentnave-accounts/<provider>/<id>` 并单独登录）。
-- `settings.json`：调整运行并发与历史保留天数（`max_running` 为 `1..32`，`history_retention_days` 为 `30`/`90`/`180`，可选 `account_concurrency` 设为 `1..10` 或 `null`；清理会不可逆删除超期工作区）：
+- `settings.json`：调整运行并发与历史保留天数（`max_running` 为 `1..32`，`history_retention_days` 为 `30`/`90`/`180`，可选 `account_concurrency` 按 CLI 映射，每项为 `1..10` 或 `null`，如 `{"claude": 2, "codex": null}`；清理会不可逆删除超期工作区）：
 
 ```json
 {"version": 1, "max_running": 12, "history_retention_days": 90}
