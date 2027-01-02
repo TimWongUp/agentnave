@@ -1,6 +1,6 @@
 ---
 name: agn-review
-description: Independent code review workflow: run checks first, tier by risk, dispatch read-only `review-main`/`review-quick`/`review-verify` slots, adjudicate findings, and write a review record (代码评审/独立评审/PR评审/复核/评审记录). When to review and where to record follow user or project rules.
+description: Independent code review workflow — run checks first, tier by risk, dispatch read-only `review-main`/`review-quick`/`review-verify` slots, adjudicate findings, and write a review record (代码评审/独立评审/PR评审/复核/评审记录). When to review and where to record follow user or project rules.
 ---
 
 # AgentNave Review
@@ -44,7 +44,7 @@ When tiering manually, judge by actual behavior changes and uneliminated indepen
 | Depth | Criteria | Seats |
 | --- | --- | --- |
 | Quick | Local, reversible, already covered by relevant verification, at most one clear low-risk failure hypothesis, and triggers no higher-tier criteria | 1× `review-quick`: correctness, spec, and that hypothesis (if any) |
-| Standard | Multiple independent risks, substantive changes to user-visible behavior, public interfaces, or cross-module coordination, or ineligible for Quick without reaching Deep | 1× `review-main` on full diff, structured into `## Defects` and `## Spec & Contracts` |
+| Standard | Multiple independent risks, substantive changes to user-visible behavior, public interfaces, or cross-module coordination, or ineligible for Quick without reaching Deep | 1× `review-main` on full diff, structured into Defects and Spec & Contracts sections (localized to the report language) |
 | Deep | High-risk changes: trust/authorization boundaries, credential isolation, irreversible data operations, major compatibility risks, release/automation gates, process lifecycle, etc. | `review-main` (full diff) + `review-verify`: dispatch in parallel if high-risk hypotheses are clear up front, or defer `review-verify` for post-rework falsification if they depend on rework |
 
 Pick lenses from [Review Lenses](references/lenses.md): **Correctness** is mandatory; pick the rest by failure hypotheses and list them in the brief. Lenses are focus areas, not seats—one seat may carry multiple lenses, and each hypothesis goes to one seat.
@@ -71,17 +71,17 @@ When `prefer_different_family=true`, the service prefers usable candidates from 
 Select the model source using the first applicable tier in order:
 
 1. **Current-turn user override**: CLI, account, model, or effort specified by the user in this conversation (scoped to a specific slot if named). Reused for re-checks in this review.
-2. **App review slots**: If `review-quick` or `review-verify` is unconfigured, the service explicitly inherits `review-main` (`review-verify` inheritance opens a fresh independent thread and MUST note `same model, fresh context` in the record). Receipts noting candidate fallback still belong to this source—record the actual model.
-3. **Automatic** (except non-T3 Team leads): ONLY when the receipt explicitly returns `not_configured` (meaning `review-main` is unconfigured), pick from available members (non-T3) or the T3 model list (T3) and note `Source: automatic` in the record. Broken configs or unavailable candidates do NOT count as `not_configured`.
+2. **App review slots**: If `review-quick` or `review-verify` is unconfigured, the service explicitly inherits `review-main` (`review-verify` inheritance opens a fresh independent thread and MUST note in the user's language that it used the same model in a fresh context). Receipts noting candidate fallback still belong to this source—record the actual model.
+3. **Automatic** (except non-T3 Team leads): ONLY when the receipt explicitly returns `not_configured` (meaning `review-main` is unconfigured), pick from available members (non-T3) or the T3 model list (T3) and note automatic model selection in the user's language in the record. Broken configs or unavailable candidates do NOT count as `not_configured`.
 
-Automatic selection for unconfigured slots still respects family preference. Switching CLI, account, or version/effort within the same family does NOT count as a different family; when only the same model is available, a fresh independent session on the same model is permitted with `same model, fresh context` noted in the record.
+Automatic selection for unconfigured slots still respects family preference. Switching CLI, account, or version/effort within the same family does NOT count as a different family; when only the same model is available, a fresh independent session on the same model is permitted with a note in the user's language that it used the same model in a fresh context.
 
 **Hard Limits**:
 
 - When a task is confirmed to have ended due to a quota limit, switch to the next fallback candidate in the same slot per the receipt (applies to user-named models too). When T3 explicitly rejects a non-user-named candidate (instance, model, or effort) without creating a task, you may switch to the next fallback in the same slot per the receipt. Record the actual model and inform the user on every swap.
 - NEVER blindly re-dispatch or swap models on timeout, disconnect, permission denial, or when a task may still be running.
 - If the user forbade substitution, no usable fallback remains in the slot, or a user-named model is unavailable for a non-quota reason, stop and report the reason, known reset time, and options for the user to decide. NEVER substitute across slots.
-- If configured review slots exhaust quota with no fallback, no independent reviewer is available, or independent review cannot be completed for any other reason, mark `independent review not completed` and escalate. NEVER substitute across slots, use an ordinary seat, or self-approve.
+- If configured review slots exhaust quota with no fallback, no independent reviewer is available, or independent review cannot be completed for any other reason, note in the user's language that independent review was not completed and escalate. NEVER substitute across slots, use an ordinary seat, or self-approve.
 
 Done when: every assigned failure hypothesis has a terminal report, or its absence reason and user decision are recorded.
 
@@ -143,7 +143,7 @@ Keep in the execution record: full `base` and `head` SHAs, tiering rationale, ea
 
 In Swarm mode, return the review record with the delivery summary—stating full `base..head`, blockers, re-check verdicts, and checked SHAs—for the party with publish authority to post to the PR. For other tasks, follow user or project rules, or include it in your reply to the user if unspecified. Verify against this record before merging or handing off.
 
-Before merging, confirm the target branch head matches the exact full SHA approved in review (prefer merge tools' head-SHA verification flags). If the commit changes, re-verify affected parts per the section below and update the review record before merging.
+Before merging, confirm that the current head of the candidate/source branch being merged (not the target branch) matches the exact full SHA approved in review (prefer merge tools' head-SHA verification flags). If the commit changes, re-verify affected parts per the section below and update the review record before merging.
 
 ## CI & Candidate Changes
 

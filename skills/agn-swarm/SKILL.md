@@ -1,6 +1,6 @@
 ---
 name: agn-swarm
-description: Swarm mode shortcut: Supervisor confirms the candidate first, then the Team lead runs independent review on request. Use ONLY when explicitly selected or named by the user (蜂群模式/组长).
+description: Swarm mode shortcut — Supervisor confirms the candidate first, then the Team lead runs independent review on request. Use ONLY when explicitly selected or named by the user (蜂群模式/组长).
 disable-model-invocation: true
 ---
 

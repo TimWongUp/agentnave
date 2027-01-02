@@ -1,6 +1,6 @@
 # OpenCode
 
-`provider: "opencode"`; call `list_members(provider="opencode")` on first use. OpenCode supports both Supervisor and Worker roles; as Supervisor, same-CLI seats follow the App's **Same CLI** setting and can still join meetings.
+`provider: "opencode"`; call `list_members(provider="opencode")` on first use. OpenCode supports both Supervisor and Worker roles; as Supervisor, same-CLI seats follow the App's **Tasks for its own CLI** setting and can still join meetings.
 
 Workers run via `opencode acp` over AgentNave's generic `acp_core` (standard ACP JSON-RPC 2.0), supporting streaming progress, tool activity, usage pass-through, native permission prompts, and cold resume.
 

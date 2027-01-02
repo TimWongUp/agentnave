@@ -17,7 +17,7 @@ Read this when the user specifies a CLI, model, or options, when a seat is unava
 
 - Put `model`, `effort`, and similar options inside `provider_options`; passing them at top level is rejected. `fast` (Codex, Claude) is faster but consumes more quota—pass `true` ONLY when explicitly requested by the user (seat-configured `fast` is applied by the service). Unsupported models are rejected; NEVER tweak the model name to force a match. Dispatch without pre-checking; if rejected, show the user the candidates from the error—switching models or accounts requires user authorization. Call `list_members(provider=...)` (or `provider="all"`) to inspect supported options, accounts, permissions, or freezes/cooldowns; uninstalled CLIs show `installed: false`, model/option issues appear in `error`, and login state is not probed.
 - User-specified fields override defaults within allowed bounds; requesting native defaults requires clearing the corresponding App default fields.
-- The per-CLI allowed model list on the Workers page governs ordinary tasks, orchestration seats, and meetings alike; seats and meetings may ONLY pick models on that list. If a binding becomes invalid, report and fix the configuration—NEVER auto-expand the allowlist or switch models.
+- The per-CLI allowed model list on the Apps page governs ordinary tasks, orchestration seats, and meetings alike; seats and meetings may ONLY pick models on that list. If a binding becomes invalid, report and fix the configuration—NEVER auto-expand the allowlist or switch models.
 
 ## Unavailable Seats & Cooldowns
 

@@ -930,8 +930,9 @@ def test_swarm_handback_only_requires_a_commit_for_changes() -> None:
 
 
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
-    """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
-    text = (ROOT / "skills" / "agn-meeting" / "SKILL.md").read_text(encoding="utf-8")
+    """Meetings-only Skill and its references must not leak sub_boss, start_bot, or private-chat rules."""
+    meeting_dir = ROOT / "skills" / "agn-meeting"
+    text = (meeting_dir / "SKILL.md").read_text(encoding="utf-8")
     for forbidden in (
         "sub_boss",
         "start_bot",
@@ -941,6 +942,12 @@ def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None
     ):
         assert forbidden not in text, f"agn-meeting/SKILL.md leaked forbidden term {forbidden!r}"
     assert "review=true" in text and "agn-review" in text
+    for ref in sorted((meeting_dir / "references").glob("*.md")):
+        ref_text = ref.read_text(encoding="utf-8")
+        for forbidden in ("start_agent", "sub_boss", "start_bot"):
+            assert forbidden not in ref_text, (
+                f"agn-meeting/references/{ref.name} leaked forbidden term {forbidden!r}"
+            )
 
 
 def test_score_tool_description_points_to_score_skill(monkeypatch: pytest.MonkeyPatch) -> None:

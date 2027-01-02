@@ -1,6 +1,6 @@
 ---
 name: agn-handoff
-description: Transfer or take over a Supervisor session: use when the user asks to hand off, cancel/withdraw a handoff, or take over a pending workspace or local prior session—including after quota exhaustion or offline exit (交接/转交/撤回转交/接手/老会话). Do NOT use when merely switching models inside the same T3 session.
+description: Transfer or take over a Supervisor session — use when the user asks to hand off, cancel/withdraw a handoff, or take over a pending workspace or local prior session, including after quota exhaustion or offline exit (交接/转交/撤回转交/接手/老会话). Do NOT use when merely switching models inside the same T3 session.
 ---
 
 # Session Handoff & Takeover
@@ -15,7 +15,7 @@ When the user asks to hand off this session:
 
 1. Write a handoff note addressed to the next Supervisor: why handing off, goal, completed work, decisions and rationale, open items, active seats, sessions and worktrees to read first, uncommitted changes, and recommended Skills to load. Cite existing materials by reference (session ID, PR, ADR) and NEVER include secrets or sensitive personal data—the note is saved and displayed in the App.
 2. Call `handoff(release=true, note=<note>, manager_session_id=...)`. If this chat does not yet have an AgentNave conversation, also pass `title` (workspace name) and `cwd` (absolute current directory) so the service creates a Supervisor-only workspace; omit them if a conversation already exists.
-3. Once receipt `status` is `waiting`, tell the user: it is now marked pending handoff in the App—open a chat in any host and say "take over" (or equivalent); to cancel, right-click the workspace in the App and choose **Cancel Handoff** (or return here and ask to cancel); if someone already took over while the badge remains, choose **Mark Handed Off**.
+3. Once receipt `status` is `waiting`, tell the user: it is now marked pending handoff in the App—open a chat in any host and say "take over" (or equivalent); to cancel, right-click the workspace in the App and choose **Cancel handoff** (or return here and ask to cancel); if someone already took over while the badge remains, choose **Mark as taken over**.
 
 ## Withdraw
 
@@ -23,7 +23,7 @@ When the user asks to cancel a handoff:
 
 1. Get this chat's `workspace_id`: use the one from the transfer receipt in context, or call `handoff(manager_session_id=...)` and take the item marked `yours` in `waiting`.
 2. Call `handoff(workspace_id=..., manager_session_id=...)`.
-3. Receipt `status="withdrawn"` confirms withdrawal and clears the handoff note; rejection means it is no longer pending (already claimed by another Supervisor or cancelled in the App), while the original workspace remains usable by this chat. Users may also right-click the workspace in the App and select **Cancel Handoff**.
+3. Receipt `status="withdrawn"` confirms withdrawal and clears the handoff note; rejection means it is no longer pending (already claimed by another Supervisor or cancelled in the App), while the original workspace remains usable by this chat. Users may also right-click the workspace in the App and select **Cancel handoff**.
 
 ## Takeover
 
@@ -33,8 +33,8 @@ Otherwise, proceed in order until ready to work:
 
 1. **Check pending handoffs.** When `handoff` is available (list entries show only the start of `note`, full text returns after claiming; `title` is the workspace's first dispatch title, while later meeting/task titles appear in `conversations` after claiming):
    - If the user gave a workspace ID (`s-...`, included in the App's copied handoff phrase), claim it directly with `handoff(workspace_id=..., manager_session_id=...)` without filtering by time or directory.
-   - Otherwise call `handoff()` first. If the user named a host or workspace, filter to matching items using internal `from_host` names: `codex` (Codex), `claude` (Claude Code / Claude Desktop), `codebuddy` (CodeBuddy Code), `workbuddy` (WorkBuddy), `grok` (Grok CLI), `antigravity` (Antigravity / agy), `pi` (Pi), `deepseek` (DeepSeek Harness / dsh), `hermes` (Hermes), `opencode` (OpenCode), `zcode` (ZCode); older records may have `gemini` or `devin`. NEVER filter out items with an empty `from_host`—list them as candidates if `cwd` matches.
-   - If exactly one pending item exists, `released` is within 24 hours, `cwd` matches the current directory, and nothing contradicts the user, claim it with `handoff(workspace_id=..., manager_session_id=...)`.
+   - Otherwise call `handoff()` first. If the user named a host or workspace, filter to matching items using internal `from_host` names: `codex` (Codex), `claude` (Claude Code / Claude Desktop), `codebuddy` (CodeBuddy Code), `workbuddy` (WorkBuddy), `grok` (Grok CLI), `antigravity` (Antigravity / agy), `pi` (Pi), `deepseek` (DeepSeek Harness / dsh), `hermes` (Hermes), `opencode` (OpenCode), `zcode` (ZCode); older records may have `gemini` or `devin`. NEVER filter out items with an empty `from_host`—list them as candidates if `cwd` matches and ask the user to confirm (NEVER auto-claim an item whose `from_host` is empty).
+   - If exactly one pending item exists, its `from_host` is non-empty, `released` is within 24 hours, `cwd` matches the current directory, and nothing contradicts the user, claim it with `handoff(workspace_id=..., manager_session_id=...)`.
    - If multiple items remain or none match cleanly, list each item's `title`, `from_host`, `cwd`, and `released` and ask the user to choose.
 2. **Search local prior sessions if no pending handoff matches.** If the user named a host, locate it via [Host Session Locations](references/sessions.md), excluding the current chat's own session (identified by the native ID passed as `manager_session_id`; if unavailable, skip the newest record if it is this chat's own request). When multiple candidates exist in the same directory, list only the most recent few (timestamp + title or opening line) for the user to choose. If no host was named, ask which host's session to take over. If nothing is found, report which locations were checked.
 3. **Read history.** Read `note` and the old session in order until the goal, completed work, unfinished work, and stopping point are clear:
@@ -48,7 +48,7 @@ Otherwise, proceed in order until ready to work:
 4. **Verify current state.** Check the current directory, git branch, and diff; re-read referenced files; re-run minimal relevant checks if results are stale or missing. `isolated_dirs` in the receipt stay owned by the original workspace—NEVER enter an old directory with `in_use=true`. To build on prior progress, branch a new isolated directory via `isolation(ref=...)` from committed progress, or wait for old writes to stop and carry uncommitted changes into a new isolated directory via `git diff` (NEVER keep writing in the old directory). Report any mismatch between records and actual state.
 5. **Report and continue.** Summarize in a few sentences the goal, what is done, what remains, where work stopped, and any uncertainties, then continue unfinished work—ask at most one question if the next step is unclear.
 
-Claiming ONLY establishes a link—it does NOT transfer workspace or native thread ownership. Any Supervisor chat (including one that already has its own workspace) may claim. When continuing work, start fresh Workers or meetings in your OWN workspace—NEVER resume the old workspace's `session_id` or continue its meetings (both are rejected). Succeeded private tasks and committed meeting entries from directly claimed source workspaces may be passed to new Workers or meetings via `forward` (non-transitive, data-only); read partial, failed, or private results via `read_conversation` and put needed context into briefs. In-flight tasks, rounds, and prompts remain in the original workspace for the original Supervisor (if unavailable, the user closes the original host). If a user-named prior session has a workspace not marked pending handoff and needs `forward` linkage, ask the user to right-click it in the App, choose **Hand Off to Another Supervisor**, and return to step 1.
+Claiming ONLY establishes a link—it does NOT transfer workspace or native thread ownership. Any Supervisor chat (including one that already has its own workspace) may claim. When continuing work, start fresh Workers or meetings in your OWN workspace—NEVER resume the old workspace's `session_id` or continue its meetings (both are rejected). Succeeded private tasks and committed meeting entries from directly claimed source workspaces may be passed to new Workers or meetings via `forward` (non-transitive, data-only); read partial, failed, or unpublished meeting answers via `read_conversation` and put needed context into briefs. In-flight tasks, rounds, and prompts remain in the original workspace for the original Supervisor (if unavailable, the user closes the original host). If a user-named prior session has a workspace not marked pending handoff and needs `forward` linkage, ask the user to right-click it in the App, choose **Hand off to another supervisor…**, and return to step 1.
 
 ## Rules for Reading Prior Sessions
 

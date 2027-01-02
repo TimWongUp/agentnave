@@ -2,7 +2,7 @@
 
 ## Initial Dispatch
 
-An ordinary dispatch brief only requires a task name and body. State clearly what to do in a short phrase; do NOT include model names. With `start_agent`, put the task name in `role` and the body in `prompt`. A fresh recipient cannot see the main conversation—make the brief self-contained, specify the exact scope and boundaries, and restate mandatory rules.
+An ordinary dispatch brief only requires a task title and body. Put a short, clear task title in `role` (do NOT include model names in the title) and the body in `prompt` when using `start_agent`. A fresh recipient cannot see the main conversation—make the brief self-contained, specify the exact scope and boundaries, and restate mandatory rules.
 
 The four items below are optional guidance—adapt to the task. None are mandatory, headings are not required, and a single paragraph is fine:
 

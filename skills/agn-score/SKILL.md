@@ -1,6 +1,6 @@
 ---
 name: agn-score
-description: Batch scoring and triage: use when the user asks to filter, score, rank, shortlist, or pick top-N items across multiple texts, images, screenshots, audio, video, or PDFs using AgentNave's `score` tool via the decision model (批量打分/筛选/评分/排序/挑前N项/初筛).
+description: Batch scoring and triage — use when the user asks to filter, score, rank, shortlist, or pick top-N items across multiple texts, images, screenshots, audio, video, or PDFs using AgentNave's `score` tool via the decision model (批量打分/筛选/评分/排序/挑前N项/初筛).
 ---
 
 # Batch Scoring
@@ -16,8 +16,8 @@ Reply to the user in the user's language (unless they ask otherwise).
 - **Three check types:**
   - `yes_no`: Binary question, e.g. "Is the full error message clearly readable in the screenshot?"
   - `choice`: Single choice; explain every entry in `options` clearly. Use `other` for the catch-all key—NEVER use positional keys like `a`/`b` (Gemini reorders options alphabetically).
-  - `score`: Ordered levels from low to high; describe concrete criteria for each level (e.g., "subject blurry and unrecognizable" → "subject clear but background cluttered" → "subject clear, clean composition, ready to use") rather than bare numbers `1`–`5`.
-- **Write `title` and every check's `label` in the user's language**, as the tray's **Score** page displays them directly.
+  - `score`: Ordered `levels` from low to high; describe concrete criteria for each level (e.g., "subject blurry and unrecognizable" → "subject clear but background cluttered" → "subject clear, clean composition, ready to use") rather than bare numbers `1`–`5`.
+- **Write `title` and every check's `label` in the user's language**, as the tray's **Scoring** page displays them directly.
 
 ## Thresholds
 
@@ -38,4 +38,4 @@ Reply to the user in the user's language (unless they ask otherwise).
 
 - Small plain-text batches (≤5 items) usually return inline immediately; larger or media batches return a `score_id` and run in the background.
 - Call `wait(ids=[score_id])` to collect counts, top-N items, and the per-item `results_path` (`wait_seconds=0` checks progress only); call `cancel(id=score_id)` to stop early.
-- In your report, give `keep`, `drop`, and `review` counts plus the top items, explain why items landed in `review`, and let the user know they can inspect every item and adjust threshold sliders interactively on the tray's **Score** page (without re-scoring).
+- In your report, give `keep`, `drop`, and `review` counts plus the top items, explain why items landed in `review`, and let the user know they can inspect every item and adjust threshold sliders interactively on the tray's **Scoring** page (without re-scoring).

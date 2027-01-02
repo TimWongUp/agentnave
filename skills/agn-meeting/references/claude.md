@@ -1,6 +1,6 @@
 # Claude Code
 
-Always follow receipt `next` for waiting. If `wait` fails with a host tool timeout (rather than returning `wait_elapsed` normally), this connection's timeout has not yet been raised above 1500 seconds: the task is still running, so pass `wait_seconds=270` for the rest of this session and inspect via `wait(wait_seconds=0)` or `read_conversation` first; resume omitting `wait_seconds` after reconnecting or restarting Claude Code.
+Always follow receipt `next` for waiting. If `wait` fails with a host tool timeout (rather than returning `wait_elapsed` normally), this connection's timeout has not yet been raised above 1500 seconds: the task is still running, so pass `wait_seconds=270` for the rest of this session and inspect via `wait(ids=[affected handles], wait_seconds=0)` or `read_conversation` first; resume omitting `wait_seconds` after reconnecting or restarting Claude Code.
 
 `provider: "claude"`; example when specified by the user:
 

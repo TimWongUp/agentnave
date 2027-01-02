@@ -1,6 +1,6 @@
 ---
 name: agn-manager
-description: Use for AgentNave (AGN) orchestration: multi-CLI meetings, parallel writes, pipelines, best-of selection, falsification, T3 hybrid orchestration, Specialists, Swarm mode, or dispatch/wait errors and `not_started` (派活/开会/多写并行/蜂群/组长/专业员工/选位/报错). Routine private delegation follows global rules, tool descriptions, and receipts. Do not trigger for general questions or merely mentioning a model name.
+description: Use for AgentNave (AGN) orchestration — multi-CLI meetings, parallel writes, pipelines, best-of selection, falsification, T3 hybrid orchestration, Specialists, Swarm mode, or dispatch/wait errors and `not_started` (开会/多写并行/流水线/择优/反证/蜂群/舰队模式/组长/子 Boss/主助手/boss/专业员工/派发报错). Routine private delegation follows global rules, tool descriptions, and receipts. Do not trigger for general questions or merely mentioning a model name.
 ---
 
 # AgentNave Orchestration Router
@@ -15,9 +15,9 @@ Live MCP schemas are the source of truth for parameters and receipts. Authorizat
 Prefer the current host's AgentNave MCP; follow the user when they specify another path. If tools are missing, a CLI is excluded, or legacy tools (`wait_agent`, `open_group`) are still exposed, report the limitation and ask the user to upgrade and reconnect—NEVER silently switch routes or answer on the worker's behalf. Updating a Skill does NOT upgrade the service.
 <!-- /shared:boundaries -->
 
-- The conversation opened by the user is the **Supervisor**. A **Team lead** dispatched by the Supervisor owns an entire unit of work and remains a Team lead even if the user speaks directly in the Team lead thread. Cross-machine dispatch is handled by the target machine's Supervisor.
+- The conversation opened by the user is the **Supervisor**. A **Team lead** dispatched by the Supervisor owns an entire unit of work and remains a Team lead even if the user speaks directly in the Team lead thread. Cross-machine dispatch is handled by the target machine's Supervisor. (Legacy user terms map as: `boss` / `主助手` → Supervisor, `子 Boss` → Team lead, `舰队模式` → Swarm mode.)
 - When the user enables **Swarm mode** or when you receive `swarm_role="sub_boss"`, read [Swarm & Collaboration](references/collab.md) first; its role boundaries and seat selection rules take precedence over the general workflow below. Workers, Specialists, and reviewers NEVER delegate further.
-- User-specified choices take precedence. When not specified by the user, NEVER pass `model`/`effort` and NEVER append permission parameters. When a seat or CLI is unavailable or cooling down, report the original error—NEVER silently substitute another CLI or substitute for image generation. On `reason="native_seat"`, hand off to the host's built-in subagent per the receipt.
+- User-specified choices take precedence. When not specified by the user, NEVER pass `model`/`effort` and NEVER append permission parameters. When a seat, CLI, account, model, or effort is unavailable or cooling down, report the original error—NEVER silently substitute another CLI, account, model, or effort outside explicitly authorized fallback rules, and NEVER substitute for image generation. On `reason="native_seat"`, hand off to the host's built-in subagent per the receipt.
 
 ## Read on Demand (Once per Context)
 
@@ -37,7 +37,7 @@ Prefer the current host's AgentNave MCP; follow the user when they specify anoth
 
 ## Standalone Skills (Non-Substitutable)
 
-- **Independent review**: When independent review is needed, in Swarm mode the Supervisor confirms the candidate first and instructs the Team lead to load `agn-review` (see [Swarm & Collaboration](references/collab.md)); outside Swarm mode, the Supervisor loads `agn-review`. If `agn-review` is missing, report `independent review not completed` and escalate—NEVER substitute a general seat, meeting `review=true`, or self-check.
+- **Independent review**: When independent review is needed, in Swarm mode the Supervisor confirms the candidate first and instructs the Team lead to load `agn-review` (see [Swarm & Collaboration](references/collab.md)); outside Swarm mode, the Supervisor loads `agn-review`. If `agn-review` is missing, report in the user's language that independent review was not completed and escalate—NEVER substitute a general seat, meeting `review=true`, or self-check.
 - **Transfer, withdraw, claim, and take over**: Load `agn-handoff`. When not loaded, NEVER proactively call `handoff` or probe for pending workspaces.
 - **Batch filtering, scoring, ranking, and top-N selection**: When `score` is exposed in the current session, load `agn-score`.
 
