@@ -97,14 +97,14 @@ The app is available in English and Chinese; choose under Settings → General.
 
 ### Linux, or without the app
 
-You can also cold-start AgentNave directly as a local STDIO MCP server without the desktop app. In releases after `v1.22.1`, when `members.json` is absent, the server performs read-only `PATH` detection of supported local CLIs (without writing any config files or assuming CLIs are signed in; `list_members()` reports `providers`, `discovery`, and `login_verified: false`). You can dispatch tasks with an explicit `provider` or open meetings with explicit `members` right away, and configure default models, seats, or meeting rosters later via the desktop app or the `agn-setup` Skill.
+You can also cold-start AgentNave directly as a local STDIO MCP server without the desktop app. Starting in `v1.23.0`, when `members.json` is absent, the server performs read-only `PATH` detection of supported local CLIs (without writing any config files or assuming CLIs are signed in; `list_members()` reports `providers`, `discovery`, and `login_verified: false`). You can dispatch tasks with an explicit `provider` or open meetings with explicit `members` right away, and configure default models, seats, or meeting rosters later via the desktop app or the `agn-setup` Skill.
 
 **Install options:**
 
 - **Long-term use (recommended, keeps the hot-update relay working)**: install a persistent launcher with `uv tool install` (use the package name once published to PyPI; install from the GitHub tag for now):
   ```bash
   # Install the current release from its GitHub tag
-  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.23.0"
   # Once published to PyPI:
   # uv tool install --python 3.12 agentnave
   ```
@@ -123,7 +123,7 @@ You can also cold-start AgentNave directly as a local STDIO MCP server without t
   ```bash
   codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
   ```
-- **OpenCode** (requires a release after `v1.22.1`; `~/.config/opencode/opencode.json`):
+- **OpenCode** (requires `v1.23.0+`; `~/.config/opencode/opencode.json`):
   ```json
   {
     "mcp": {
@@ -153,7 +153,7 @@ You can also cold-start AgentNave directly as a local STDIO MCP server without t
 Or send this to your AI assistant and it will follow the full guide:
 
 ```text
-Follow https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md to install AgentNave v1.22.1 for me
+Follow https://github.com/TimWongUp/agentnave/blob/v1.23.0/docs/installation.md to install AgentNave v1.23.0 for me
 ```
 
 For a Linux server without a desktop, see the [headless Linux guide](docs/linux-headless.md).
