@@ -1207,7 +1207,7 @@ class InvocationManager:
                 parts.append(
                     "以下材料已更新，整体替换之前的版本。"
                     if zh
-                    else "The materials below have been updated and replace the earlier version in full."
+                    else BOT_CONTEXT_UPDATED
                 )
             parts.append(carried)
         parts.append(request.context_data)

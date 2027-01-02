@@ -454,21 +454,6 @@ fn strip_eol(segment: &str) -> &str {
     without_lf.strip_suffix('\r').unwrap_or(without_lf)
 }
 
-/// Whether the page's folders and file are all there as plain entries.
-fn page_exists(root: &Path, parts: &[&str]) -> bool {
-    let Some((file, folders)) = parts.split_last() else {
-        return false;
-    };
-    let mut current = root.to_path_buf();
-    for folder in folders {
-        current.push(folder);
-        if !plain_dir(&current) {
-            return false;
-        }
-    }
-    plain_file(&current.join(file))
-}
-
 /// Delete one exact `- [stated] ` body line from `page` inside `root`, refusing invalid paths,
 /// symlinks/junctions, frontmatter edits, missing or duplicate matches, and concurrent edits.
 /// Preserves the file's original UTF-8 BOM and CRLF/LF line endings.
@@ -506,11 +491,9 @@ pub(crate) fn delete_stated_line(root: &Path, page: &str, line: &str) -> Result<
             .to_owned(),
         ));
     }
-    let path = crate::dream::resolve_memory_page(root, page).map_err(|error| {
-        // A page gone since the list was read is a conflict, judged by the files and not by the
-        // wording of the error; any other refusal is a bad request.
-        let gone = plain_dir(root) && !page_exists(root, &parts);
-        (if gone { 409 } else { 400 }, error)
+    let path = crate::dream::checked_memory_page(root, page).map_err(|error| match error {
+        crate::dream::PageError::Missing(message) => (409, message),
+        crate::dream::PageError::Invalid(message) => (400, message),
     })?;
     let meta = fs::symlink_metadata(&path).map_err(|error| {
         (
