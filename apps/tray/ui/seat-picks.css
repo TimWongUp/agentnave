@@ -117,13 +117,16 @@
   .sp-wires path.live, .sp-hub.busy::after, .sp-hub.tick, .sp-hub.hit, .sp-cand.hit, .sp-seat.arrive,
   .sp-seat[data-picked="1"] .sp-lamp::after, .sp-mark[data-tone="running"]::after { animation: none; }
 }
+/* Beside the bosses and the hub a seat row runs out of room first: its candidates take a second line */
+@media (max-width: 1180px) {
+  .sp-seat { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 5px; padding: 7px 12px; }
+  .sp-cands { grid-column: 1 / -1; grid-row: 2; }
+  .sp-cands:empty { display: none; }
+}
 @media (max-width: 900px) {
   .sp-stage { grid-template-columns: minmax(0, 1fr); row-gap: 10px; justify-items: stretch; }
   .sp-bosses { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
   .sp-wires, .sp-sky { display: none; }
   .sp-item { grid-template-columns: 8px minmax(0, 1fr) auto; }
   .sp-item .sp-time, .sp-item .sp-picked { display: none; }
-  .sp-seat { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 5px; padding: 7px 12px; }
-  .sp-cands { grid-column: 1 / -1; grid-row: 2; }
-  .sp-cands:empty { display: none; }
 }

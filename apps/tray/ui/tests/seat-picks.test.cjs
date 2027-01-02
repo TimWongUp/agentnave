@@ -225,6 +225,10 @@ test("a seat's name fits its column in English and never runs into the tiers", (
   assert.match(name, /min-width: 0;/);
   assert.match(name, /overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
   assert.match(rule(".sp-seat-head"), /min-width: 0;/);
+  // Below 1180px the wider name column would squeeze the candidates, so they take a second line.
+  const narrow = css.slice(css.indexOf("@media (max-width: 1180px) {"), css.indexOf("@media (max-width: 900px) {"));
+  assert.match(narrow, /\.sp-seat \{ grid-template-columns: minmax\(0, 1fr\) auto auto;/);
+  assert.match(narrow, /\.sp-cands \{ grid-column: 1 \/ -1; grid-row: 2; \}/);
 });
 
 // ---- page integration -------------------------------------------------------------------
