@@ -444,6 +444,8 @@ test("ChatSidebar preserves popover focus on setPrefs, hides fold actions in fla
   // M5: popover keeps focus on the active option after setPrefs re-renders it
   els.get("side-view-btn").listeners.click[0]({ stopPropagation() {} });
   const pop = bodyChildren.find(n => n.tag === "div.side-popover");
+  assert.ok(pop.children.some(n => n.tag === "div.side-pop-sec" && n.children.includes("工作区排序")));
+  assert.equal(pop.children.some(n => n.children.includes("Agent 排序")), false);
   const createdBtn = pop.querySelectorAll("button").find(b => b.getAttribute("data-pop-key") === "itemSort:created");
   createdBtn.focus();
   createdBtn.listeners.click[0]();
@@ -505,4 +507,72 @@ test("ChatSidebar preserves popover focus on setPrefs, hides fold actions in fla
   recC.el.listeners.dragstart[0]({ target: recC.el, dataTransfer: { setData() {} } });
   recB.el.listeners.drop[0]({ clientY: 1, preventDefault() {} });
   assert.deepEqual(plain(lastReordered), ["/w/a", "/w/c", "/w/b", "/w/empty", "/w/offline"]);
+});
+
+test("chat-sidebar popover uses 工作区排序 / Workspace order and updates live on agentnave:language", () => {
+  let lang = "zh-CN";
+  const winListeners = new Map();
+  const bodyChildren = [];
+  const makeEl = (tag, attrs = {}, ...kids) => {
+    const node = {
+      tag, attrs: { ...attrs }, children: kids.flat(Infinity).filter(x => x != null && x !== false),
+      hidden: Boolean(attrs.hidden), style: {}, listeners: {},
+      classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+      replaceChildren(...items) { this.children = items.flat(Infinity).filter(x => x != null && x !== false); },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) { return sel === "button" ? this.children.filter(c => c.tag?.startsWith("button")) : []; },
+      getBoundingClientRect: () => ({ left: 10, bottom: 20, width: 120, height: 180 }),
+      contains: () => false,
+      focus() {},
+    };
+    Object.defineProperty(node, "textContent", {
+      get: () => node.children.map(c => typeof c === "string" ? c : c.textContent).join(""),
+    });
+    return node;
+  };
+  const viewBtn = makeEl("button");
+  const searchInput = makeEl("input");
+  const els = new Map([["side-view-btn", viewBtn], ["side-search-input", searchInput]]);
+  const ctx = vm.createContext({
+    AN: {
+      h: (tag, attrs, ...kids) => makeEl(tag, attrs, ...kids),
+      $: (id) => els.get(id) || null,
+      L: (zh, en) => (lang.startsWith("en") ? en : zh),
+      setAttr(el, k, v) { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    },
+    ChatGroups: context.window.ChatGroups,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: {
+      readyState: "complete",
+      activeElement: null,
+      body: { append(...items) { bodyChildren.push(...items); } },
+      addEventListener() {},
+      querySelector: () => null,
+    },
+    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+    innerWidth: 1200,
+    innerHeight: 800,
+  });
+  ctx.window = ctx;
+  vm.runInContext(readFileSync(`${__dirname}/../chat-sidebar.js`, "utf8"), ctx);
+
+  viewBtn.listeners.click[0]({ stopPropagation() {} });
+  const pop = bodyChildren.find(n => n.tag === "div.side-popover");
+  assert.ok(pop.children.some(n => n.tag === "div.side-pop-sec" && n.textContent === "工作区排序"));
+  assert.equal(searchInput.getAttribute("placeholder"), "搜索");
+
+  lang = "en";
+  for (const fn of winListeners.get("agentnave:language") || []) fn();
+  assert.ok(pop.children.some(n => n.tag === "div.side-pop-sec" && n.textContent === "Workspace order"));
+  assert.equal(pop.children.some(n => n.textContent === "Agent order"), false);
+  assert.equal(searchInput.getAttribute("placeholder"), "Search");
+
+  lang = "zh-CN";
+  for (const fn of winListeners.get("agentnave:language") || []) fn();
+  assert.ok(pop.children.some(n => n.tag === "div.side-pop-sec" && n.textContent === "工作区排序"));
+  assert.equal(searchInput.getAttribute("placeholder"), "搜索");
 });

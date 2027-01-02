@@ -496,3 +496,55 @@ test("usage and settings share the office area one at a time and keep their fram
   assert.equal(officeLink.attributes["aria-current"], "page");
   assert.equal(app.navigations.length, 0);
 });
+
+test("mounted voice controls update titles, labels and aria attributes on agentnave:language without losing playback state", async () => {
+  const app = await office();
+  await app.feed(roomMessages());
+  open(app);
+  const clip = app.sounds[0];
+  clip.currentTime = 4.25;
+
+  const menu = node(app, "div.voice-menu");
+  const albumTitle = node(app, "button.voice-album-title");
+  const albumWho = node(app, "button.voice-album-who");
+  const controls = node(app, "div.voice-controls").children;
+  const playlist = node(app, "ol.voice-queue");
+  const upNext = node(app, "h3.voice-next-title");
+  const barLabel = node(app, "span.bar-voice-label");
+
+  assert.equal(albumTitle.title || albumTitle.attributes.title, "打开会话");
+  assert.equal(albumWho.title || albumWho.attributes.title, "跳到正在播放的消息");
+  assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["点读后连播", "上一条", "暂停", "下一条", "停止全部"]);
+  assert.equal(playlist.attributes["aria-label"], "播放列表");
+  assert.equal(upNext.textContent, "接下来");
+  assert.equal(barLabel.textContent, "语音");
+  assert.equal(playlist.children[0].state.textContent, "正在播放");
+
+  app.AN.setLanguage("en");
+  assert.equal(menu.hidden, false, "open menu stays open across language switch");
+  assert.equal(clip.paused, false, "active audio keeps playing");
+  assert.equal(clip.currentTime, 4.25, "playback position is preserved");
+  assert.equal(albumTitle.title, "Open conversation");
+  assert.equal(albumWho.title, "Go to the message playing");
+  assert.equal(albumTitle.textContent, "Conversation");
+  assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["Continue reading", "Previous", "Pause", "Next", "Stop all"]);
+  assert.deepEqual(controls.map(b => b.title), ["Continue reading", "Previous", "Pause", "Next", "Stop all"]);
+  assert.equal(playlist.attributes["aria-label"], "Playlist");
+  assert.equal(upNext.textContent, "Up Next");
+  assert.equal(barLabel.textContent, "Voice");
+  assert.equal(playlist.children[0].state.textContent, "Playing");
+  assert.equal(app.listenHere.attributes["aria-label"], "Stop listening");
+
+  app.AN.setLanguage("zh-CN");
+  assert.equal(menu.hidden, false);
+  assert.equal(clip.paused, false);
+  assert.equal(albumTitle.title, "打开会话");
+  assert.equal(albumWho.title, "跳到正在播放的消息");
+  assert.equal(albumTitle.textContent, "会话");
+  assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["点读后连播", "上一条", "暂停", "下一条", "停止全部"]);
+  assert.equal(playlist.attributes["aria-label"], "播放列表");
+  assert.equal(upNext.textContent, "接下来");
+  assert.equal(barLabel.textContent, "语音");
+  assert.equal(playlist.children[0].state.textContent, "正在播放");
+  assert.equal(app.listenHere.attributes["aria-label"], "停止收听");
+});

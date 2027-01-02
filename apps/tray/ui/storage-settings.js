@@ -1,6 +1,6 @@
 "use strict";
 {
-  const { h, $, L, load, post } = AN;
+  const { h, $, L, plural, load, post } = AN;
   const root = $("storage-settings");
   let data = null;
   let busy = false;
@@ -140,7 +140,7 @@
           role: "group",
           "aria-label": title,
         },
-          h("p", {}, L(`将删除 ${n} 个 agent`, `Will delete ${n} agent(s)`)),
+          h("p", {}, plural(n, `将删除 ${n} 个工作区`, `Will delete ${n} workspace`, `Will delete ${n} workspaces`)),
           h("div.btn-group", {}, cancelBtn, confirmBtn),
         ),
       );

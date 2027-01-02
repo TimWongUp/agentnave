@@ -218,7 +218,7 @@
     const id = m.forward?.message_id;
     if (!id) return null;
     const original = ctx.c.messages?.findLast(o => o.message_id === id);
-    if (!original) return { name: "原发言人", role: "" };
+    if (!original) return { name: L("原发言人", "Original speaker"), role: "" };
     if (original.kind === "forward") return source(original, ctx);
     if (original.speaker?.role === "manager") return { name: L("主管", "Supervisor"), role: "" };
     return person(original.speaker || {}, ctx, original);
@@ -926,6 +926,11 @@
       stop();
     }
     void AN.voice.refresh();
+  });
+  window.addEventListener("agentnave:language", () => {
+    drawListen();
+    publish();
+    window.dispatchEvent(new Event("agentnave:voice"));
   });
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });

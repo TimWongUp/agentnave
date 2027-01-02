@@ -7,6 +7,9 @@
 3. Length hints (only with `--base`): functions over 100 lines (Python, by `ast`), production
    files over 1000 lines, and Rust inline `#[cfg(test)] mod tests` blocks over 100 lines that the
    diff from the base newly creates. Hints never fail the run unless `--strict-length` is given.
+4. CJK diff ratchet (only with `--base`): newly added non-comment code lines in `apps/tray/src/`
+   and `src/agentnave/` must not introduce bare CJK strings (excluding tests, allowlisted legacy
+   files, Rust paired `text()`/`text_for()` calls, Python docstrings, and regex patterns).
 """
 
 from __future__ import annotations
@@ -22,6 +25,31 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+if __package__:
+    from .review_cjk import (
+        CJK_EXCLUDED_FILES,
+        _scan_python_cjk_lines,
+        _scan_rust_cjk_lines,
+        check_cjk_diff,
+    )
+else:  # Run directly as `python scripts/review_checks.py`, even with PYTHONSAFEPATH=1.
+    _script_dir = str(Path(__file__).resolve().parent)
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+    from review_cjk import (
+        CJK_EXCLUDED_FILES,
+        _scan_python_cjk_lines,
+        _scan_rust_cjk_lines,
+        check_cjk_diff,
+    )
+
+__all__ = [
+    "CJK_EXCLUDED_FILES",
+    "_scan_python_cjk_lines",
+    "_scan_rust_cjk_lines",
+    "check_cjk_diff",
+]
 
 ROOT = Path(__file__).resolve().parent.parent
 ADR_DIR = Path("docs/adr")
@@ -540,6 +568,8 @@ def _run_review_static(
 ) -> tuple[CheckResult, list[str]]:
     started = time.monotonic()
     problems = check_adrs(root) + check_markdown_links(root)
+    if base:
+        problems += check_cjk_diff(root, base)
     hints = length_hints(root, base) if base else []
     elapsed = time.monotonic() - started
     lines = [*(f"error: {p}" for p in problems), *(f"hint: {h}" for h in hints)]
@@ -655,7 +685,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Deterministic checks run before dispatching reviewers."
     )
-    parser.add_argument("--base", help="ref to compare HEAD against for length hints")
+    parser.add_argument(
+        "--base", help="ref to compare HEAD against for length hints and CJK diff ratchet"
+    )
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     parser.add_argument(
         "--strict-length", action="store_true", help="fail when a length hint is reported"
@@ -706,6 +738,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_parallel_checks(args)
 
     problems = check_adrs(args.root) + check_markdown_links(args.root)
+    if args.base:
+        problems += check_cjk_diff(args.root, args.base)
     for problem in problems:
         print(f"error: {problem}")
     hints = length_hints(args.root, args.base) if args.base else []

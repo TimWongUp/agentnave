@@ -26,14 +26,15 @@
     try {
       const d = new Date(iso);
       if (Number.isNaN(d.getTime())) return iso;
-      return d.toLocaleString(L("zh-CN", "en-US"), {
+      const opts = {
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
-      });
+      };
+      return AN.formatDateTime ? AN.formatDateTime(d, opts) : d.toLocaleString(L("zh-CN", "en-US"), opts);
     } catch {
       return iso;
     }
@@ -269,11 +270,10 @@
             S.setTab("apps");
           }
         });
-        if (L("zh", "en") === "en") {
-          serviceMsg.replaceChildren("Install the local service in the ", link, ".");
-        } else {
-          serviceMsg.replaceChildren("请在", link, "安装本机服务。");
-        }
+        const parts = AN.LNodes
+          ? AN.LNodes(["请在", link, "安装本机服务。"], ["Install the local service in the ", link, "."])
+          : L(["请在", link, "安装本机服务。"], ["Install the local service in the ", link, "."]);
+        serviceMsg.replaceChildren(...parts);
       } else {
         serviceMsg.textContent = L("请在应用页安装本机服务。", "Install the local service in the Apps section.");
       }

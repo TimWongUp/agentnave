@@ -175,10 +175,98 @@ fn preview_refuses_autostart_even_when_disabling_and_before_writing() {
 
 #[test]
 fn native_menu_and_html_resolve_system_language_consistently() {
-    assert_eq!(general::resolved_language("system", "en-US"), "en");
-    assert_eq!(general::resolved_language("system", "zh-Hant-TW"), "zh");
+    for locale in [
+        "zh",
+        "zh-CN",
+        "zh_CN.UTF-8",
+        "zh-Hant-TW",
+        "ZH-CN",
+        "Zh_Hans",
+        "zh-SG",
+        " zh-HK ",
+    ] {
+        assert_eq!(
+            general::resolved_language("system", locale),
+            "zh",
+            "{locale}"
+        );
+    }
+    for locale in [
+        "en",
+        "en-US",
+        "en_GB.UTF-8",
+        "ja-JP",
+        "fr-FR",
+        "de-DE",
+        "ko-KR",
+        "es-ES",
+        "C",
+        "POSIX",
+        "C.UTF-8",
+        "",
+        "   ",
+    ] {
+        assert_eq!(
+            general::resolved_language("system", locale),
+            "en",
+            "{locale}"
+        );
+    }
     assert_eq!(general::resolved_language("en", "zh-CN"), "en");
+    assert_eq!(general::resolved_language("en", "ZH-Hant-TW"), "en");
     assert_eq!(general::resolved_language("zh", "en-US"), "zh");
+    assert_eq!(general::resolved_language("zh", "ja-JP"), "zh");
+    assert_eq!(general::resolved_language("zh", "C"), "zh");
+    assert_eq!(general::resolved_language("zh", ""), "zh");
+
+    assert!(general::is_english_lang("en"));
+    assert!(general::is_english_lang("EN"));
+    assert!(!general::is_english_lang("zh"));
+    assert!(!general::is_english_lang("system"));
+    assert_eq!(general::text_for("zh", "中文", "English"), "中文");
+    assert_eq!(general::text_for("en", "中文", "English"), "English");
+    assert_eq!(general::text("中文", "English"), "中文");
+}
+
+#[test]
+fn language_cache_reads_once_and_refreshes_on_save_without_affecting_isolated_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    update(dir.path(), &json!({"general": {"language": "en"}})).unwrap();
+    let cache = general::LanguageCache::new();
+    assert_eq!(
+        cache.get_or_init(|| general::resolved_language(&language(dir.path()), "zh-CN")),
+        "en"
+    );
+
+    // Mutating the file on disk does not re-read until an explicit refresh.
+    fs::remove_file(dir.path().join(FILE)).unwrap();
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
+
+    // Saving in an isolated directory leaves this cache untouched.
+    update(isolated.path(), &json!({"general": {"language": "zh"}})).unwrap();
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
+
+    // Synchronous refresh after /app/preferences save updates the cached value immediately.
+    let saved = update(dir.path(), &json!({"general": {"language": "zh"}})).unwrap();
+    assert_eq!(cache.refresh_from_document(&saved, "en-US"), "zh");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "zh"
+    );
+
+    let saved_system = update(dir.path(), &json!({"general": {"language": "system"}})).unwrap();
+    assert_eq!(cache.refresh_from_document(&saved_system, "ja-JP"), "en");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
 }
 
 #[test]

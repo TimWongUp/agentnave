@@ -207,7 +207,7 @@ const ChatSwarm = (() => {
     if (d.swarm.status === "blocked") return { mood: "failed", word: L("受阻", "Blocked"), away: null };
     if (d.status !== "idle") return s;
     const waiting = d.key === team.lead.key ? team.workers.filter(open).length : 0;
-    if (waiting) return { mood: "idle", word: L(`等 ${waiting} 位员工`, `Waiting on ${waiting} workers`), away: null, held: true };
+    if (waiting) return { mood: "idle", word: AN.plural(waiting, `等 ${waiting} 位员工`, `Waiting on ${waiting} worker`, `Waiting on ${waiting} workers`), away: null, held: true };
     if (d.swarm.status === "cancelled") return { mood: "idle", word: L("已取消", "Cancelled"), away: null, held: true };
     return s;
   }
@@ -389,7 +389,7 @@ const ChatSwarm = (() => {
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     setText(rec.name, canvas() ? onWheel : (shortName || name));
     setAttr(rec.talk, "aria-label", L(`打开${name}的对话`, `Open the conversation with ${name}`));
-    const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
+    const who = AN.plural(workers.length, `组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} worker`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));
     setAttr(rec.toggle, "aria-expanded", linearOffice() ? String(!shut) : null);
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
@@ -406,7 +406,7 @@ const ChatSwarm = (() => {
     // On the canvas it is a small round mark on the lead's ring: what waits is the lead's own question, or so many of the team's.
     setText(rec.ask, !canvas() ? L(`${asking} 待答复`, `${asking} to answer`) : asking === 1 && lead.swarm.asking ? "?" : String(asking));
     setAttr(rec.ask, "title", canvas() ? L(`${asking} 个待答复`, `${asking} to answer`) : null);
-    setAttr(rec.ask, "aria-label", L(`${asking} 个工位待答复，查看`, `${asking} desks waiting for an answer, view`));
+    setAttr(rec.ask, "aria-label", AN.plural(asking, `${asking} 个工位待答复，查看`, `${asking} desk waiting for an answer, view`, `${asking} desks waiting for an answer, view`));
   }
 
   function arrange(c, ctx, selected) {

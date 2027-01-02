@@ -284,7 +284,7 @@ function updateCrew(rec, topic, ctx) {
   setText(rec.moreMark, asks ? "?" : "");
   setAttr(rec.more, "data-tone", asks ? "ask" : null);
   setAttr(rec.more, "aria-expanded", String(Boolean(rec.open)));
-  const more = [L(`另有 ${rest.length} 位组员`, `${rest.length} more members`), asks && L(`${asks} 位待答复`, `${asks} waiting for an answer`)].filter(Boolean).join(L("，", ", "));
+  const more = [AN.plural(rest.length, `另有 ${rest.length} 位组员`, `${rest.length} more member`, `${rest.length} more members`), asks && L(`${asks} 位待答复`, `${asks} waiting for an answer`)].filter(Boolean).join(L("，", ", "));
   setAttr(rec.more, "aria-label", more);
   setAttr(rec.more, "title", more);
   reconcile(rec.faces, [...places.map((key) => rec.ones.get(key).el), rec.more]);
@@ -294,7 +294,7 @@ function updateCrew(rec, topic, ctx) {
   if (rec.el.contains?.(focus) && document.activeElement !== focus) (focus.closest("[hidden]") ? rec.more : focus).focus({ preventScroll: true });
   rec.asks = count("ask");
   setAttr(rec.el, "data-over", over ? "" : null);
-  setAttr(rec.faces, "aria-label", [topic.task ? "" : L("更早的任务", "An earlier task"), L(`${members.length} 位组员`, `${members.length} members`), count("run") && L(`${count("run")} 位进行中`, `${count("run")} at work`), rec.asks && L(`${rec.asks} 位待答复`, `${rec.asks} waiting for an answer`)].filter(Boolean).join(L("，", ", ")));
+  setAttr(rec.faces, "aria-label", [topic.task ? "" : L("更早的任务", "An earlier task"), AN.plural(members.length, `${members.length} 位组员`, `${members.length} member`, `${members.length} members`), count("run") && L(`${count("run")} 位进行中`, `${count("run")} at work`), rec.asks && L(`${rec.asks} 位待答复`, `${rec.asks} waiting for an answer`)].filter(Boolean).join(L("，", ", ")));
   const notes = [topic.conflicts.size && L("多人改了同一文件：", "Changed by several members: ") + [...topic.conflicts].join(L("、", ", ")), ...topic.rest].filter(Boolean);
   const key = JSON.stringify([document.documentElement.lang, notes, topic.unread, topic.lost]);
   if (rec.notesKey !== key) {
@@ -512,7 +512,7 @@ function tpDirectory(c, ctx) {
       id: m.id,
       ...tpWhen(m),
       tag: AN.L("交接", "Handoff"),
-      title: m.speaker?.label || AN.L("agent 交接", "Agent handoff"),
+      title: m.speaker?.label || AN.L("工作区交接", "Workspace handoff"),
       faces: [],
       meta: "",
       line: m.text,

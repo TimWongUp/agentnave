@@ -1,5 +1,56 @@
 //! Validation and defaults shared by the pages and native App integrations.
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use serde_json::{Value, json};
+
+const LANG_UNSET: u8 = 0;
+const LANG_ZH: u8 = 1;
+const LANG_EN: u8 = 2;
+
+pub(super) struct LanguageCache(AtomicU8);
+
+impl LanguageCache {
+    pub(super) const fn new() -> Self {
+        Self(AtomicU8::new(LANG_UNSET))
+    }
+
+    fn decode(code: u8) -> Option<&'static str> {
+        match code {
+            LANG_ZH => Some("zh"),
+            LANG_EN => Some("en"),
+            _ => None,
+        }
+    }
+
+    fn encode(lang: &str) -> u8 {
+        if is_english_lang(lang) {
+            LANG_EN
+        } else {
+            LANG_ZH
+        }
+    }
+
+    pub(super) fn get_or_init(&self, init: impl FnOnce() -> &'static str) -> &'static str {
+        Self::decode(self.0.load(Ordering::Acquire)).unwrap_or_else(|| self.store(init()))
+    }
+
+    pub(super) fn refresh_from_document(&self, document: &Value, locale: &str) -> &'static str {
+        let language = document
+            .get("general")
+            .and_then(|section| section.get("language"))
+            .and_then(Value::as_str)
+            .filter(|language| ["zh", "en"].contains(language))
+            .unwrap_or("system");
+        self.store(resolved_language(language, locale))
+    }
+
+    fn store(&self, lang: &'static str) -> &'static str {
+        self.0.store(Self::encode(lang), Ordering::Release);
+        lang
+    }
+}
+
+static LANGUAGE_CACHE: LanguageCache = LanguageCache::new();
 
 pub fn validate(field: &str, value: &Value) -> Result<(), String> {
     let name = format!("general.{field}");
@@ -62,16 +113,53 @@ pub fn resolved_language(language: &str, locale: &str) -> &'static str {
     match language {
         "en" => "en",
         "zh" => "zh",
-        _ if locale.to_ascii_lowercase().starts_with("en") => "en",
-        _ => "zh",
+        _ if locale
+            .trim()
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"zh")) =>
+        {
+            "zh"
+        }
+        _ => "en",
     }
 }
 
+pub fn is_english_lang(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("en")
+}
+
+pub fn text_for<'a>(lang: &str, zh: &'a str, en: &'a str) -> &'a str {
+    if is_english_lang(lang) { en } else { zh }
+}
+
+#[cfg(not(test))]
+pub(crate) fn system_locale() -> String {
+    sys_locale::get_locale().unwrap_or_default()
+}
+
+/// Pin test locale so Rust unit tests do not depend on the host OS locale.
+#[cfg(test)]
+pub(crate) fn system_locale() -> String {
+    "zh-CN".into()
+}
+
+pub fn current_language() -> &'static str {
+    LANGUAGE_CACHE.get_or_init(saved_language)
+}
+
+fn saved_language() -> &'static str {
+    resolved_language(&super::language(&super::dir()), &system_locale())
+}
+
+pub fn refresh_language() -> &'static str {
+    LANGUAGE_CACHE.store(saved_language())
+}
+
+pub(super) fn refresh_language_from(document: &Value) -> &'static str {
+    LANGUAGE_CACHE.refresh_from_document(document, &system_locale())
+}
+
 pub fn text<'a>(zh: &'a str, en: &'a str) -> &'a str {
-    let language = super::language(&super::dir());
-    if resolved_language(&language, &sys_locale::get_locale().unwrap_or_default()) == "en" {
-        en
-    } else {
-        zh
-    }
+    text_for(current_language(), zh, en)
 }

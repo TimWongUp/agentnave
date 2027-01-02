@@ -1,6 +1,6 @@
 "use strict";
 {
-  const { h, $, L, load, post } = AN;
+  const { h, $, L, plural, load, post } = AN;
   const root = $("memory-settings");
 
   let memoryData = null;
@@ -213,8 +213,10 @@
     return [
       h("div.s-alert.is-warn.memory-conflict-note", {},
         h("div.s-alert-body", {},
-          h("span", {}, L(
+          h("span", {}, plural(
+            copies.length,
             `检测到 ${copies.length} 个云同步冲突副本，建议打开目录合并清理：`,
+            `Found ${copies.length} cloud sync conflict copy. Open the folder to merge and clean up: `,
             `Found ${copies.length} cloud sync conflict copies. Open the folder to merge and clean up: `,
           )),
           h("code.is-mono.memory-conflict-list", {}, listText)),

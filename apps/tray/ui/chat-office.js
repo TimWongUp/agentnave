@@ -462,8 +462,9 @@ function createBoss() {
   // linear lists the meetings under the supervisor; the canvas has them in its corner
   rec.meetsSec = h("div.side-sec", { hidden: true });
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
+  rec.zoneName = h("span.zone-name", {}, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office"));
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, h("span.zone-name", {}, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office")), rec.state),
+    h("h2.zone-h", {}, rec.zoneName, rec.state),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -497,7 +498,7 @@ function handoffParts(c) {
       const prefix = L(`接手自 ${item.label}「`, `Taken over from ${item.label} "`), suffix = L("」", '"');
       parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent"), at });
+      parts.push({ text: L("接手自原工作区（已清理）", "Taken over from cleaned workspace"), at });
     }
   }
   for (const item of c.handoff_to || []) {
@@ -655,6 +656,7 @@ function updateBoss(rec, c, n) {
       : n.asking
         ? L(`${n.asking} 个待答复`, `${n.asking} to answer`)
         : L("空闲", "Idle");
+  if (rec.zoneName) setText(rec.zoneName, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office"));
   setAttr(el.boss, "data-mood", mood);
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
@@ -2613,7 +2615,7 @@ const Orbit = (() => {
       h("b", {}, title || deskName(d)),
       h("small", {}, [title && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word].filter(Boolean).join(" · ")),
       linear && h("small", {}, [rec?.led, L(`首次出现 ${fullTime(d.first_seen)}`, `First seen ${fullTime(d.first_seen)}`), L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)].filter(Boolean).join(" · ")),
-      linear && d.identity?.model_source === "unknown" && h("small", {}, UNKNOWN_MODEL_NOTE.trim()),
+      linear && d.identity?.model_source === "unknown" && h("small", {}, (typeof unknownModelNote === "function" ? unknownModelNote() : UNKNOWN_MODEL_NOTE).trim()),
       last && h("p", {}, (isReport(last) ? gistOf(last, state.ctx) : plain(last.text)).slice(0, 160)),
     ].filter(Boolean));
     peek.hidden = false;

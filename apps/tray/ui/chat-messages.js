@@ -407,8 +407,10 @@ function approvalText(m, ctx) {
   const p = m.approval || {}, a = p.answer || {};
   const question = p.kind === "question";
   const tool = p.tool_name || L("工具", "tool");
-  const led = Boolean(m.relayed || ctx?.channels?.owner.get(m.id)), zh = led ? "组长" : "主管", en = led ? "lead" : "supervisor", En = led ? "Lead" : "Supervisor";
-  if (p.tool_name === "ExitPlanMode") return planText(p, a, zh, en, En);
+  const led = Boolean(m.relayed || ctx?.channels?.owner.get(m.id));
+  const actor = led ? L("组长", "Lead") : L("主管", "Supervisor");
+  const actorLower = led ? L("组长", "lead") : L("主管", "supervisor");
+  if (p.tool_name === "ExitPlanMode") return planText(p, a, actor, actorLower);
   let text;
   if (a.actor === "service_cancel")
     text = question ? L("取消时自动拒绝了提问", "Automatically denied the question on cancellation")
@@ -416,26 +418,26 @@ function approvalText(m, ctx) {
   else if (a.actor === "boss") {
     if (question) {
       const answers = Object.entries(a.answers || {}).map(([q, answer]) => `${q} → ${answer}`).join(L("；", "; "));
-      text = L(`${zh}回答了提问`, `${En} answered the question`) + (answers ? L(`：${answers}`, `: ${answers}`) : "");
-    } else if (a.decision === "allow") text = L(`${zh}允许了 ${tool}`, `${En} allowed ${tool}`);
-    else text = L(`${zh}拒绝了 ${tool}`, `${En} denied ${tool}`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
+      text = L(`${actor}回答了提问`, `${actor} answered the question`) + (answers ? L(`：${answers}`, `: ${answers}`) : "");
+    } else if (a.decision === "allow") text = L(`${actor}允许了 ${tool}`, `${actor} allowed ${tool}`);
+    else text = L(`${actor}拒绝了 ${tool}`, `${actor} denied ${tool}`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
   } else if (p.status === "closed")
     text = question ? L("提问已结束，未回答", "Question closed without an answer")
       : L(`${tool} 的请求已结束，未回答`, `${tool} request closed without an answer`);
-  else text = question ? L(`等${zh}回答提问`, `Waiting for the ${en} to answer the question`)
-    : L(`等${zh}决定：${tool}`, `Waiting for the ${en} to decide: ${tool}`);
+  else text = question ? L(`等${actorLower}回答提问`, `Waiting for the ${actorLower} to answer the question`)
+    : L(`等${actorLower}决定：${tool}`, `Waiting for the ${actorLower} to decide: ${tool}`);
   if (p.status === "closed" && a.actor) text += L("（答复未送达）", " (answer not delivered)");
   return text;
 }
 // Approving a plan is what the user sees in Claude Code, not a tool name.
-function planText(p, a, zh, en, En) {
+function planText(p, a, actor, actorLower) {
   let text;
   if (a.actor === "service_cancel") text = L("取消时自动退回了计划", "Automatically sent the plan back on cancellation");
   else if (a.actor === "boss")
-    text = a.decision === "allow" ? L(`${zh}批准了计划`, `${En} approved the plan`)
-      : L(`${zh}退回了计划`, `${En} sent the plan back`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
+    text = a.decision === "allow" ? L(`${actor}批准了计划`, `${actor} approved the plan`)
+      : L(`${actor}退回了计划`, `${actor} sent the plan back`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
   else if (p.status === "closed") text = L("计划确认已结束，未回答", "Plan approval closed without an answer");
-  else text = L(`等${zh}批准计划`, `Waiting for the ${en} to approve the plan`);
+  else text = L(`等${actorLower}批准计划`, `Waiting for the ${actorLower} to approve the plan`);
   if (p.status === "closed" && a.actor) text += L("（答复未送达）", " (answer not delivered)");
   return text;
 }
@@ -844,7 +846,7 @@ async function toggleMessage(rec) {
     if (state.messageBodies === cache && rec.bodyKey === key) {
       rec.bodyError = true;
       const announce = document.getElementById("announce");
-      if (announce) announce.textContent = (AN.L || (zh => zh))("全文加载失败，可重试。", "Full text could not load. Try again.");
+      if (announce) announce.textContent = L("全文加载失败，可重试。", "Full text could not load. Try again.");
     }
   } finally {
     if (state.messageBodies === cache && rec.bodyKey === key) {
@@ -888,14 +890,14 @@ function messageRank(m, ctx) {
   if (isUser(m)) return L("用户", "User");
   if (isDelegator(m) && (ctx.channels?.owner.get(m.id) || ctx.channels?.leadKeys.has(m.speaker?.desk))) return L("组长", "Lead");
   if (isReport(m)) return L("组员", "Member");
-  if (isBoss(m)) return L("主管", "Boss");
+  if (isBoss(m)) return L("主管", "Supervisor");
   if (isDelegator(m)) return L("专业", "Pro");
   if (ctx.channels?.leadKeys.has(m.desk)) return L("组长", "Lead");
   if (m.delegation?.bot || desk?.bot) return L("专业", "Pro");
   if (desk?.swarm?.review || /^review-/.test(m.delegation?.seat || "") || /review|评审/i.test(speakerRole(m))) return L("评审", "Review");
   if (m.thread?.kind === "room") return L("席位", "Seat");
   // Someone the supervisor gave the work to directly is in nobody's team.
-  if (ctx.channels?.owner.get(m.id) === null) return L("员工", "Staff");
+  if (ctx.channels?.owner.get(m.id) === null) return L("员工", "Worker");
   return L("组员", "Member");
 }
 

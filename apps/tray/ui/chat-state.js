@@ -77,7 +77,7 @@ const LEAVE_MS = HOLD_MS + FOLD_MS;
 // Tags stay short; the full text is in the tooltip.
 const deskChar = (d) => ART.character(d.provider, d.art_model || d.model);
 // How a desk that requested no model got the name it shows.
-const UNKNOWN_MODEL_NOTE = L("\n调用时没有指定模型，CLI 也没有回报，无法确认实际使用的模型", "\nNo model was specified and the CLI did not report one; the model used is unknown");
+const unknownModelNote = () => L("\n调用时没有指定模型，CLI 也没有回报，无法确认实际使用的模型", "\nNo model was specified and the CLI did not report one; the model used is unknown");
 
 const nearBottom = () =>
   el.tl.scrollHeight - el.tl.scrollTop - el.tl.clientHeight < NEAR_BOTTOM;
@@ -418,7 +418,7 @@ function renderList() {
   // No "no agents yet" before the first load lands, or it flashes and then the list replaces it.
   if (!nodes.length && state.groupsLoaded) {
     const filtered = Boolean(query.trim()) || prefs.filter === "active" || (prefs.hideEmpty && (groups.length || state.projects.length));
-    nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有 agent", "No agents yet")));
+    nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有工作区", "No workspaces yet")));
   }
   reconcile(el.list, nodes);
   if (typeof ChatSidebar !== "undefined") {

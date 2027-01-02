@@ -27,6 +27,8 @@
         disabled: !settings && !retryable && (!snap.ready || !(snap.jobs?.length || snap.follow || snap.recent)) } };
   };
 
+  const onLanguage = fn => (typeof window !== "undefined" ? window : globalThis).addEventListener?.("agentnave:language", fn);
+
   AN.voiceAlbum = function (act) {
     let snap = null;
     const heads = h("span.voice-cover-heads"), cover = h("div.voice-cover", {}, heads);
@@ -37,6 +39,12 @@
     const shown = () => snap?.jobs?.[0] || snap?.recent;
     title.addEventListener("click", () => { if (shown()) act("open", shown()); });
     who.addEventListener("click", () => { if (shown()) act("locate", shown()); });
+    function syncLabels() {
+      title.title = L("打开会话", "Open conversation");
+      who.title = L("跳到正在播放的消息", "Go to the message playing");
+      const top = shown();
+      if (top) title.textContent = top.album?.title || top.place || L("会话", "Conversation");
+    }
     function draw(next) {
       snap = next;
       const top = shown();
@@ -54,10 +62,15 @@
       title.textContent = top.album?.title || top.place || L("会话", "Conversation");
       title.disabled = !top.group;
     }
+    onLanguage(syncLabels);
     return { el, draw };
   };
 
   // Controls are icons, as in a music player; the name is the tooltip and what a reader says.
+  const setIconLabel = (button, label) => {
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  };
   const iconButton = (tag, icon, label) => {
     const button = h(tag, { type: "button", title: label, "aria-label": label });
     button.dataset.icon = icon;
@@ -79,6 +92,14 @@
     next.addEventListener("click", () => { if (!next.disabled) act("next"); });
     stop.addEventListener("click", () => { if (!stop.disabled) act("stop_all"); });
     chain.addEventListener("click", () => { if (!chain.disabled) act("flip", "continue_read"); });
+    function syncLabels() {
+      setIconLabel(previous, L("上一条", "Previous"));
+      setIconLabel(next, L("下一条", "Next"));
+      setIconLabel(stop, L("停止全部", "Stop all"));
+      setIconLabel(chain, L("点读后连播", "Continue reading"));
+      if (snap) draw(AN.voiceState(snap));
+      else setIconLabel(main, L("暂停", "Pause"));
+    }
     function draw(value) {
       snap = value;
       status.textContent = snap?.status || "";
@@ -86,8 +107,7 @@
       status.dataset.error = String(Boolean(snap?.blocking));
       album.draw(snap);
       main.dataset.icon = snap?.primary?.icon || "pause";
-      main.title = snap?.primary?.label || L("暂停", "Pause");
-      main.setAttribute("aria-label", main.title);
+      setIconLabel(main, snap?.primary?.label || L("暂停", "Pause"));
       main.disabled = snap?.primary?.disabled !== false;
       previous.disabled = !snap?.can_previous;
       next.disabled = !snap?.can_next;
@@ -97,6 +117,7 @@
       chain.disabled = !snap?.ready || typeof snap.continue_read !== "boolean";
       controls.hidden = !snap?.enabled && !snap?.can_stop;
     }
+    onLanguage(syncLabels);
     return { el, draw };
   };
 
@@ -137,7 +158,7 @@
       AN.reconcile(playlist, jobs.map(job => {
         let row = rows.get(job.id);
         if (!row) {
-          const play = h("button.voice-queue-play", { type: "button", "aria-label": `${job.who}：${job.excerpt}` });
+          const play = h("button.voice-queue-play", { type: "button", "aria-label": L(`${job.who}：${job.excerpt}`, `${job.who}: ${job.excerpt}`) });
           const from = h("span.voice-queue-album"), state = h("span.voice-queue-status");
           row = h("li.voice-queue-row", {}, play, h("span.voice-queue-head", {}, AN.art.head(AN.art.character(job.provider, job.model))),
             h("span.voice-queue-text", {}, h("span.voice-queue-line", {}, job.excerpt),
@@ -148,6 +169,7 @@
         const other = top && (job.group !== top.group || job.album?.link !== top.album?.link);
         row.from.textContent = other ? job.album?.title || job.place || "" : "";
         row.dataset.state = job.state;
+        row.play.setAttribute("aria-label", L(`${job.who}：${job.excerpt}`, `${job.who}: ${job.excerpt}`));
         row.play.disabled = job.state !== "queued";
         row.play.setAttribute("aria-current", String(job.state !== "queued"));
         row.state.textContent = job.state === "queued" ? "" : job.state === "paused" ? L("已暂停", "Paused") : job.state === "speaking" ? L("正在播放", "Playing") : L("准备中", "Preparing");
@@ -163,6 +185,12 @@
       label.textContent = snap?.bar_label || L("语音", "Voice");
       if (!menu.hidden) drawMenu();
     }
+    onLanguage(() => {
+      playlist.setAttribute("aria-label", L("播放列表", "Playlist"));
+      upNext.textContent = L("接下来", "Up Next");
+      if (snap) render(AN.voiceState(snap));
+      else label.textContent = L("语音", "Voice");
+    });
     return { render, open };
   };
 })();

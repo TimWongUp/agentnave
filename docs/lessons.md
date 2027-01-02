@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 嵌入设置页首次点击语言按钮可能没反应，第二次才生效。首次按下鼠标会让 iframe 获得焦点，偏好刷新在松手前替换了按钮，浏览器无法把点击交给原按钮。设置值未变时保留控件，验证时从外层页面直接点击，不要先聚焦或只调用 click 监听器。适用于焦点变化会刷新控件的嵌入页。出处为 Chrome 离线预览和 `apps/tray/ui/language-settings.js`，`appearance.test.cjs` 覆盖刷新后节点不变。[2027-01-02]
+
 - 并行会议的假 CLI 共用固定原生会话 ID，会触发 `foreign_session`。若另一席还在运行，`wait` 会提前报 `seat_lost`，否则整轮仍可显示 `finished`，掩盖单席失败。模拟并发新会话时每个进程生成独立 ID，并检查每席状态。适用于并发假 CLI 夹具，专测会话冲突的用例除外。（出处：`tests/test_conversations.py::test_native_meeting_prompts_wake_once_and_save_seat_audit`，加逐席断言后复现） [2027-01-01]
 
 - 托盘漫画底图直接复制到 `ui/art` 后，架构检查报 WebP 缺少 Alpha 通道。普通 VP8 底图只有颜色数据，重新有损编码可能改变用户确认过的画面。需要保留原图时，可把原 VP8 数据封装进扩展 WebP，另加全不透明的 ALPH 数据，再用 WebKit 解码前后两张图逐像素对比。适用于不含透明区域的静态 VP8 底图。（出处：批量打分漫画，`tests/test_architecture_invariants.py::test_tray_art_png_and_webp_assets_carry_alpha_channel` 与 WebKit 27.2 实测） [2026-12-31]
