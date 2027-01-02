@@ -175,16 +175,20 @@ window.SeatPickLogic = (() => {
   };
   // Records keep a built-in seat's name as it was written, in either language: these are the names
   // of orchestration_roles.json and review_seats.json (with the review slots' earlier Chinese ones).
-  // A review slot also has to have its own id; any other name is the user's and stays as it is.
-  const ROLES = [["通用探索", "General exploration"], ["通用执行", "General execution"]];
+  // The seat has to be the built-in one as well, by its kind or its id, which a user's own seat can
+  // not have; any other name is the user's and stays as it is.
+  const ROLES = {
+    explorer: ["通用探索", "General exploration"],
+    worker: ["通用执行", "General execution"],
+  };
   const REVIEWS = {
     "review-main": [["主审", "Primary"], ["主评审", "Primary"]],
     "review-quick": [["快审", "Quick"]],
     "review-verify": [["独立验证", "Verify"], ["复核", "Verify"]],
   };
   function builtin(seat) {
-    const role = ROLES.find(names => names.includes(seat.name));
-    if (role) return role;
+    const group = seat.kind || /^(explorer|worker)-(easy|medium|hard)$/.exec(seat.id)?.[1];
+    if (Object.hasOwn(ROLES, group)) return ROLES[group].includes(seat.name) ? ROLES[group] : null;
     const review = Object.hasOwn(REVIEWS, seat.id) ? REVIEWS[seat.id] : [];
     return review.some(names => names.includes(seat.name)) ? review[0] : null;
   }
@@ -194,7 +198,9 @@ window.SeatPickLogic = (() => {
     for (const seat of seats || []) {
       const image = seat.kind === "image", role = image ? "image" : builtin(seat) || seat.name;
       let group = out.find(each => each.role === role);
-      if (!group) out.push(group = { role, key: image ? "image" : seat.name, name: image ? L("生图", "Image") : seatName(seat, L), seats: [] });
+      // A user's seat may share a built-in one's name and still be its own row, with a key of its own.
+      const key = image ? "image" : seat.name;
+      if (!group) out.push(group = { role, key: out.some(each => each.key === key) ? seat.id : key, name: image ? L("生图", "Image") : seatName(seat, L), seats: [] });
       group.seats.push(seat);
     }
     return out.map(group => {

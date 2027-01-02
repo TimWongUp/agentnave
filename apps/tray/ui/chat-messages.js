@@ -598,7 +598,7 @@ function createMessage(m) {
 }
 function setFace(rec, m, ctx) {
   const s = m.speaker || {};
-  const key = `${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${isReport(m) ? reporter(reportOf(m).events[0], ctx).desk?.key : ""}|${ART.version()}`;
+  const key = `${document.documentElement.lang}|${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${isReport(m) ? reporter(reportOf(m).events[0], ctx).desk?.key : ""}|${ART.version()}`;
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
@@ -1128,7 +1128,7 @@ function renderMessageBody(rec, m, peer) {
   }
   // The whole text may read as a report where its beginning did, or not: then it is shown as it is.
   const report = text === m.text ? reportOf(m) : reportOf(m) && AN.messageBody.report(text);
-  const by = report ? JSON.stringify(report.events.map((e) => reporter(e, rec.ctx).name)) : "";
+  const by = report ? JSON.stringify([document.documentElement.lang, ...report.events.map((e) => reporter(e, rec.ctx).name)]) : "";
   if (rec.text === body && rec.summary === summary && rec.by === by) return;
   rec.by = by;
   rec.text = body;

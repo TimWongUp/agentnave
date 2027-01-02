@@ -180,15 +180,31 @@ test("built-in seats are named in the page's language whichever one the record w
   assert.equal(label("t3-1a2b", "复核", en), "复核");
 });
 
+test("a user's seat that shares a built-in name keeps it, and a row and key of its own", () => {
+  const seat = (id, name, kind, picked = false) => ({ id, name, kind, probability: 0.25, candidates: [], considered: true, picked });
+  const rows = logic.groups([
+    seat("worker-easy", "通用执行", "worker"), seat("s-1a2b3c", "通用执行", "custom", true),
+    seat("review-main", "主审", "review"), seat("s-4d5e6f", "主审", "custom"),
+    seat("worker-hard", "General execution", "worker"),
+  ], en);
+  assert.deepEqual([...rows.map(row => [row.name, row.key, row.seats.length, Boolean(row.picked)])], [
+    ["General execution", "通用执行", 2, false], ["通用执行", "s-1a2b3c", 1, true],
+    ["Primary", "主审", 1, false], ["主审", "s-4d5e6f", 1, false],
+  ]);
+  const own = { picked: "bot:x", seats: [seat("bot:x", "通用探索", "specialist")] };
+  assert.equal(logic.pickedLabel(own, en), "通用探索");
+  assert.equal(logic.pickedLabel({ picked: "t3-worker", seats: [seat("t3-worker", "通用执行", "worker")] }, en), "General execution");
+});
+
 test("the built-in names match the service's own files", () => {
   const read = name => JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/${name}`, "utf8"));
   const shown = (id, name, L) => logic.pickedLabel({ picked: id, seats: [{ id, name }] }, L);
   for (const { id, name_zh, name_en } of [
-    ...read("orchestration_roles.json").map(role => ({ ...role, id: role.seat_prefix })), ...read("review_seats.json").slots,
+    ...read("orchestration_roles.json").map(role => ({ ...role, id: `${role.seat_prefix}-easy` })), ...read("review_seats.json").slots,
   ]) {
     for (const name of [name_zh, name_en]) {
-      assert.equal(shown(id, name, zh), name_zh);
-      assert.equal(shown(id, name, en), name_en);
+      assert.equal(shown(id, name, zh).split(" · ")[0], name_zh);
+      assert.equal(shown(id, name, en).split(" · ")[0], name_en);
     }
   }
 });
