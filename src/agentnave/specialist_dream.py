@@ -98,7 +98,7 @@ _LEGACY_METHOD_LINE = re.compile(
 _TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
 
 _METHOD_INDEX_LINE = re.compile(r"^\s*-\s+methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$)")
-_SUBPAGE_HEADING = "## 子页目录"
+_SUBPAGE_HEADINGS = ("## 子页目录", "## Subpages")
 _MAX_DESCRIPTION_CHARS = 200
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _ABS_PATH_HINT = re.compile(
@@ -1742,12 +1742,12 @@ def _insert_unsectioned(lines: list[str], new_line_with_nl: str) -> None:
 
 
 def _upsert_methods_index(
-    lines: list[str], subpage: str, description: str
+    lines: list[str], subpage: str, description: str, *, lang: DreamLang
 ) -> tuple[str, str | None, bool]:
     index_line = f"- {subpage} — {description}\n"
     pattern = re.compile(rf"^\s*-\s+{re.escape(subpage)}(?:\s+—|\s*$)")
     heading_idx = next(
-        (idx for idx, row in enumerate(lines) if row.rstrip("\r\n").strip() == _SUBPAGE_HEADING),
+        (idx for idx, row in enumerate(lines) if row.strip() in _SUBPAGE_HEADINGS),
         None,
     )
     if heading_idx is not None:
@@ -1759,9 +1759,12 @@ def _upsert_methods_index(
                 lines[idx] = index_line
                 return index_line.rstrip("\n"), prev, False
             idx += 1
-    _created, added_blank = _insert_under_section(
-        lines, _SUBPAGE_HEADING.removeprefix("## "), index_line
+    heading = (
+        lines[heading_idx].strip()
+        if heading_idx is not None
+        else pick_text(lang, *_SUBPAGE_HEADINGS)
     )
+    _created, added_blank = _insert_under_section(lines, heading.removeprefix("## "), index_line)
     return index_line.rstrip("\n"), None, added_blank
 
 
@@ -1893,7 +1896,7 @@ def _apply_method_ops(
 
     for op in splits:
         index_line, prev_index_line, index_blank = _upsert_methods_index(
-            lines, op.subpage, op.description
+            lines, op.subpage, op.description, lang=lang
         )
         split_rec: dict[str, object] = {
             "page": METHODS_FILE,
@@ -2685,7 +2688,7 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
             lines[idx] = prev_index_line
         else:
             del lines[idx]
-            if idx > 0 and lines[idx - 1].strip() == _SUBPAGE_HEADING:
+            if idx > 0 and lines[idx - 1].strip() in _SUBPAGE_HEADINGS:
                 has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
                 if not has_more:
                     del lines[idx - 1]

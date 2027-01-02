@@ -15,7 +15,7 @@ import pytest
 
 from agentnave import specialist_dream
 from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots, resolve_within_dir
-from agentnave.dream_ledger import RUNS_DIR, text_sha
+from agentnave.dream_ledger import RUNS_DIR, DreamLang, text_sha
 from agentnave.memory import HISTORY_DIR
 from agentnave.specialist_dream import (
     DREAMS_DIR,
@@ -1162,7 +1162,8 @@ def test_subpage_symlink_is_never_followed(tmp_path: Path) -> None:
     assert external.read_bytes() == b"- Outside method\n"
 
 
-def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_specialist_split_methods_and_safe_undo(tmp_path: Path, lang: DreamLang) -> None:
     from agentnave.specialist_dream import METHODS_FILE, undo_specialist_dream
 
     data_root, _, bots = _make_v3_env(tmp_path)
@@ -1181,7 +1182,7 @@ def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     methods_path = home / METHODS_FILE
     write_file(methods_path, initial_methods.encode("utf-8"))
 
-    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root, lang=lang)
     assert prep is not None
     assert "methods/<slug>.md" in prep.prompt
     assert "4096" in prep.prompt
@@ -1222,6 +1223,7 @@ def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     assert m1 in sub_text and m2 in sub_text
 
     new_methods = methods_path.read_text(encoding="utf-8")
+    assert ("## Subpages" if lang == "en" else "## 子页目录") in new_methods
     assert "- methods/testing.md — 测试与契约校验方法" in new_methods
     assert m1 not in new_methods and m2 not in new_methods
 
