@@ -2624,6 +2624,22 @@ fn custom_rules_keep_their_language_and_their_copied_lines_still_follow() {
 /// An offline memory root keeps the block it already wrote, in whichever language, and still
 /// loses one that belongs to another root.
 #[test]
+fn custom_rules_keep_the_language_of_generated_lines_when_settings_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("AGENTS.md");
+    for lang in ["en", "zh"] {
+        let roles = roles::sections_in(lang, true);
+        for generated in [
+            roles["worker"].as_str().unwrap(),
+            catalog::section_in(lang, "image_generation"),
+        ] {
+            std::fs::write(&file, format!("{START}\nCustom text{generated}\n{END}\n")).unwrap();
+            assert_eq!(language::written_in(std::slice::from_ref(&file)), lang);
+        }
+    }
+}
+
+#[test]
 fn an_offline_memory_root_keeps_its_block_in_either_language() {
     let home = tempfile::tempdir().unwrap();
     let h = &home.path().canonicalize().unwrap();

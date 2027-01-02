@@ -545,7 +545,7 @@ impl Hosts {
     }
     /// The language of the rules blocks. While the saved choice cannot be read, the one the
     /// files are in already stays.
-    fn rules_language(&self) -> &'static str {
+    pub(crate) fn rules_language(&self) -> &'static str {
         crate::rules::language::resolve(&self.context.data)
             .unwrap_or_else(|_| crate::rules::language::written_in(&self.rule_paths()))
     }

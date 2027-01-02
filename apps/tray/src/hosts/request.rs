@@ -34,7 +34,10 @@ pub(crate) fn orchestration_request(
     }
     if path == "/app/orchestration/language" {
         if method != "POST" {
-            return Response::error(405, "This route only accepts POST");
+            return Response::error(
+                405,
+                text("此路由只接受 POST", "This route only accepts POST"),
+            );
         }
         return with_payload(action, body, |payload| {
             save_rules_language(root, host_state, &payload)
@@ -104,13 +107,16 @@ fn save_rules_language(
         Err(error) => return Response::error(400, &error),
     };
     let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(hosts) = guard.as_ref() else {
+        return Response::error(
+            503,
+            text("宿主接入尚未初始化", "Host integration is not initialized"),
+        );
+    };
     if let Err(error) = crate::settings::save_rules_language(root, language) {
         return Response::error(409, &error);
     }
-    let mut failures = guard
-        .as_ref()
-        .map(|hosts| sync_orchestration(root, hosts, &[]))
-        .unwrap_or_default();
+    let mut failures = sync_orchestration(root, hosts, &[]);
     drop(guard);
     // A sync leaves the orchestration blocks as they are while either file cannot be read, so
     // those blocks are still in the old language.

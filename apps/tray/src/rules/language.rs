@@ -56,6 +56,18 @@ pub(crate) fn ensure_saved(data: &Path) {
 /// damaged settings.json must not turn a host's rules into the other language.
 pub(crate) fn written_in(paths: &[PathBuf]) -> &'static str {
     let english_title = super::catalog::section_in("en", "shared").lines().next();
+    let chinese_title = super::catalog::section_in("zh", "shared").lines().next();
+    // A custom block may have no title. Only use complete generated lines as evidence.
+    let roles = [false, true].map(|medium| super::roles::sections_in("en", medium));
+    let generated = |line: &str| {
+        line == super::catalog::section_in("en", "image_generation").trim_start()
+            || roles
+                .iter()
+                .filter_map(Value::as_object)
+                .flat_map(|m| m.values())
+                .filter_map(Value::as_str)
+                .any(|text| text.trim_start() == line)
+    };
     let english = paths.iter().any(|path| {
         let content = std::fs::read_to_string(path).unwrap_or_default();
         let block = |found: Result<Option<(usize, usize)>, String>| {
@@ -64,13 +76,15 @@ pub(crate) fn written_in(paths: &[PathBuf]) -> &'static str {
                 .flatten()
                 .map(|(start, end)| &content[start..end])
         };
-        block(super::find(&content)).is_some_and(|block| block.lines().nth(1) == english_title)
-            || block(super::find_memory(&content)).is_some_and(|block| {
-                block
-                    .lines()
-                    .find_map(crate::memory::l0::parse_root_header)
-                    .is_some_and(|(language, _)| language == "en")
-            })
+        block(super::find(&content)).is_some_and(|block| {
+            let title = block.lines().nth(1);
+            title == english_title || (title != chinese_title && block.lines().any(generated))
+        }) || block(super::find_memory(&content)).is_some_and(|block| {
+            block
+                .lines()
+                .find_map(crate::memory::l0::parse_root_header)
+                .is_some_and(|(language, _)| language == "en")
+        })
     });
     if english { "en" } else { "zh" }
 }

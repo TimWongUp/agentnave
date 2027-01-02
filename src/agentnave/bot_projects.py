@@ -46,6 +46,7 @@ from agentnave.transport.sections import MemoryProposal
 
 PROJECTS_DIR = "projects"
 METHODS_FILE = "methods.md"
+METHODS_SUBPAGE_HEADINGS = {"zh": "## 子页目录", "en": "## Subpages"}
 PROJECT_FILE = "PROJECT.json"
 PROJECT_KEY = re.compile(r"p-[0-9a-f]{24}")
 _SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,127}")
@@ -312,7 +313,7 @@ def methods_text(bot: BotConfig, limit: int, *, zh: bool = False) -> str:
     _, all_methods = read_methods(bot)
     methods = [item for item in all_methods if not item.get("file")]
     index_lines = _methods_index_lines(bot)
-    index_heading = "## 子页目录" if zh else "## Subpage index"
+    index_heading = METHODS_SUBPAGE_HEADINGS["zh" if zh else "en"]
     index_block: list[str] = [index_heading, *index_lines] if index_lines else []
     index_bytes = sum(len(row.encode("utf-8")) + 1 for row in index_block)
 

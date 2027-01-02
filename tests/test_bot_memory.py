@@ -455,7 +455,7 @@ def test_methods_text_preserves_index_and_recall_scans_one_level_subpages(tmp_pa
     # methods_text keeps directory index even when methods.md exceeds limit.
     injected = methods_text(bot, 400)
     assert len(injected.encode("utf-8")) <= 400
-    assert "## Subpage index" in injected
+    assert "## Subpages" in injected
     assert "- methods/rust.md — Rust 排障" in injected
     injected_zh = methods_text(bot, 400, zh=True)
     assert len(injected_zh.encode("utf-8")) <= 400

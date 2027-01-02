@@ -40,6 +40,9 @@ from agentnave.bot_memory import (
     record_bot_change,
 )
 from agentnave.bot_projects import (
+    METHODS_SUBPAGE_HEADINGS as _SUBPAGE_HEADINGS,
+)
+from agentnave.bot_projects import (
     Observation,
     ProjectInfo,
     list_projects,
@@ -97,7 +100,6 @@ _LEGACY_METHOD_LINE = re.compile(
 _TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
 
 _METHOD_INDEX_LINE = re.compile(r"^\s*-\s+methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$)")
-_SUBPAGE_HEADINGS = {"zh": "## 子页目录", "en": "## Subpages"}
 _MAX_DESCRIPTION_CHARS = 200
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _ABS_PATH_HINT = re.compile(

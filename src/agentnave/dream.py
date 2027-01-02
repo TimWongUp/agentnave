@@ -761,7 +761,10 @@ async def _run_specialist_dream(
     except TimeoutError:
         return {
             "status": "conflict",
-            "summary": f"Specialist {bot_id} ({scope}) directory lock timed out; no changes made.",
+            "summary": {
+                "zh": f"专业员工 {bot_id}（{scope}）目录锁等待超时，未做改动。",
+                "en": f"Specialist {bot_id} ({scope}) directory lock timed out; no changes made.",
+            }[lang],
             "status_code": "conflict",
             "reason_code": "lock_timeout",
         }
@@ -1008,7 +1011,7 @@ async def handle_dream_action(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action={"zh": "执行记忆整理", "en": "run memory dreaming"}[eff_lang],
+            action="running a memory dream",
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
@@ -1124,7 +1127,7 @@ async def handle_dream_adopt(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action={"zh": "采纳常驻页记忆提议", "en": "adopt resident-page proposal"}[eff_lang],
+            action="adopting a resident-page proposal",
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
@@ -1191,7 +1194,7 @@ async def handle_dream_dismiss(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action={"zh": "忽略常驻页记忆提议", "en": "dismiss resident-page proposal"}[eff_lang],
+            action="dismissing a resident-page proposal",
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
@@ -1258,7 +1261,7 @@ async def handle_dream_undo(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action={"zh": "撤销记忆整理", "en": "undo memory dreaming"}[eff_lang],
+            action="undoing a memory dream",
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc

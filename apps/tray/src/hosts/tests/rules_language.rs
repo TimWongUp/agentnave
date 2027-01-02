@@ -136,9 +136,40 @@ fn only_the_explicit_switch_changes_the_language_of_the_hosts_rules() {
     fs::write(data.join("settings.json"), "{broken").unwrap();
     assert_eq!(hosts.rules_document(&json!({}))["rules_language"], "en");
     drop(guard);
+    let preview = crate::memory::request(&data, &state, "GET", "/app/memory/l0", None, b"");
+    assert_eq!(preview.status, 200);
+    let body: Value = serde_json::from_slice(&preview.body).unwrap();
+    assert!(body["text"].as_str().unwrap().starts_with("Memory root: "));
+    assert_eq!(read(), english);
     let (status, _) = post(&data, &state, json!({"language": "zh"}));
     assert_eq!(status, 409);
     assert_eq!(read(), english);
+}
+
+#[test]
+fn startup_and_wrong_method_do_not_save_or_claim_to_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    let state = Mutex::new(None);
+    for (lang, message) in [
+        ("zh", "此路由只接受 POST"),
+        ("en", "This route only accepts POST"),
+    ] {
+        with_test_language(lang, || {
+            let response = super::super::request::orchestration_request(
+                data,
+                &state,
+                "GET",
+                "/app/orchestration/language",
+                None,
+                b"",
+            );
+            assert_eq!(response.status, 405);
+            assert!(String::from_utf8(response.body).unwrap().contains(message));
+            assert_eq!(post(data, &state, json!({"language": lang})).0, 503);
+            assert!(!data.join("settings.json").exists());
+        });
+    }
 }
 
 #[test]
